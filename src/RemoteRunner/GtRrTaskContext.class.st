@@ -262,6 +262,15 @@ GtRrTaskContext >> markTaskStarted [
 	self remoteRunner runnerStats incrementTaskCount.
 ]
 
+{ #category : #testing }
+GtRrTaskContext >> needsNotStartedTimeoutBefore: aDateAndTime [
+	"Answer a boolean indicating whether the receiver needs its own not-started timeout at aDateAndTime.
+	This is the case if the job has no timeout, or the job times out after aDateAndTime."
+	^jobContext jobTimeoutTime
+		ifNil: [true]
+		ifNotNil: [:jobTimeoutTime | jobTimeoutTime > aDateAndTime]
+]
+
 { #category : #printing }
 GtRrTaskContext >> printOn: aStream [
 
@@ -442,29 +451,35 @@ GtRrTaskContext >> taskTimeoutTime: anObject [
 GtRrTaskContext >> terminateTask [
 	"Terminate the receiver.
 	Despite being in the GtRrTaskContext, this represents a worker timeout"
-	| executionData |
+	self terminateTaskBecause: 'RemoteRunner forced termination'
+]
 
+{ #category : #running }
+GtRrTaskContext >> terminateTaskBecause: aString [
+	"Terminate the receiver with aString as the error message.
+	Despite being in the GtRrTaskContext, this represents a worker timeout"
+	| executionData |
 	task state: #terminating.
 	"If the worker has timed out its state is unknown,
 	simply close the connection."
-	self workerConnection ifNotNil:
-		[ :connection | connection stop ].
-	executionData := GtRrWorkerExecutionData new
-		startTime: task startTime;
-		endTime: task endTime;
-		resourceReport: task executionData resourceReport;
-		errorDetails: (GtRrErrorDetails new
-			errorMessage: 'RemoteRunner forced termination';
-			setTrace;
-			yourself);
-		additionalData: task executionData additionalData.
+	self workerConnection ifNotNil: [:connection | connection stop].
+	executionData := (GtRrWorkerExecutionData new)
+				startTime: task startTime;
+				endTime: task endTime;
+				resourceReport: task executionData resourceReport;
+				errorDetails: ((GtRrErrorDetails new)
+							errorMessage: aString;
+							setTrace;
+							yourself);
+				additionalData: task executionData additionalData.
 	self remoteRunner
 		taskFailed: self taskContextId
-		workerId: (self workerConnection ifNotNil: [ : connection | connection  workerId ])
+		workerId: (self workerConnection
+				ifNotNil: [:connection | connection workerId])
 		jobId: jobContext jobId
 		taskId: self taskId
 		executionData: executionData.
-	task state: #terminated.
+	task state: #terminated
 ]
 
 { #category : #private }

@@ -9,7 +9,8 @@ Class {
 		'taskResultName',
 		'largeMessageUrl',
 		'runnerControlChannelDefinition',
-		'taskQueueDefinition'
+		'taskQueueDefinition',
+		'slotMutex'
 	],
 	#category : #'RemoteRunner-MQ-Worker'
 }
@@ -21,6 +22,29 @@ GtRrMqWorkerConnectionStrategy >> commandCurrentTaskContextId [
 		owner worker ]
 ]
 
+{ #category : #private }
+GtRrMqWorkerConnectionStrategy >> completeTask: aTaskContext [
+	"Acknowledge aTaskContext's message so that the MQ server can deliver the next task.
+	Only the task in the slot owns the ack frame: a late or duplicate report of another task leaves the slot alone and writes nothing.
+	The slot is cleared before the frame is written, as the next task may be delivered as soon as the frame is received."
+	| isCurrentTask currentAckFrame |
+	slotMutex critical: 
+			[isCurrentTask := nextTask notNil
+						and: [nextTask taskContextId = aTaskContext taskContextId].
+			isCurrentTask
+				ifTrue: 
+					[currentAckFrame := ackFrame.
+					nextTask := ackFrame := nil]].
+	isCurrentTask
+		ifTrue: [currentAckFrame ifNotNil: [mqProcessor write: currentAckFrame]]
+		ifFalse: 
+			[(GtRrMqStaleTaskReportSignal new)
+				taskContextId: aTaskContext taskContextId;
+				taskId: aTaskContext taskId;
+				jobId: aTaskContext jobId;
+				emit]
+]
+
 { #category : #'api - running' }
 GtRrMqWorkerConnectionStrategy >> connectDuring: aBlock [
 	"Evaluate aBlock passing in a connected PharoLinkApplication"
@@ -30,7 +54,7 @@ GtRrMqWorkerConnectionStrategy >> connectDuring: aBlock [
 
 { #category : #accessing }
 GtRrMqWorkerConnectionStrategy >> currentTaskContext [
-	^nextTask
+	^slotMutex critical: [nextTask]
 ]
 
 { #category : #actions }
@@ -61,11 +85,10 @@ GtRrMqWorkerConnectionStrategy >> handleMqListenerException: closingException so
 
 { #category : #'as yet unclassified' }
 GtRrMqWorkerConnectionStrategy >> initialize [
-
 	super initialize.
 	nextTaskSemaphore := Semaphore new.
-	mqProcessor := GtRrStompMqProcessor new
-		owner: self.
+	slotMutex := Mutex new.
+	mqProcessor := GtRrStompMqProcessor new owner: self
 ]
 
 { #category : #accessing }
@@ -120,6 +143,13 @@ GtRrMqWorkerConnectionStrategy >> mqPort: anInteger [
 	mqProcessor mqPort: anInteger
 ]
 
+{ #category : #accessing }
+GtRrMqWorkerConnectionStrategy >> mqProcessor: aGtRrStompMqProcessor [
+	"Set the processor used to communicate with the MQ server.
+	Examples use this to install a recorder in place of a connected processor."
+	mqProcessor := aGtRrStompMqProcessor
+]
+
 { #category : #'start-stop' }
 GtRrMqWorkerConnectionStrategy >> mqUsername [
 
@@ -134,16 +164,21 @@ GtRrMqWorkerConnectionStrategy >> mqUsername: aString [
 
 { #category : #'as yet unclassified' }
 GtRrMqWorkerConnectionStrategy >> nextTask [
-
+	"Wait for the next task to be delivered, notify the runner that it has started and answer it.
+	A signal without a task in the slot means the slot bookkeeping is broken: fail explicitly rather than waiting again, so the log names the problem."
+	| task |
 	GtRrWorkerWaitForTaskAnnouncement new emit.
 	nextTaskSemaphore wait.
-	mqProcessor sendGtMessage: (GtRrWorkerTaskStartedMessage new
-			taskContextId: nextTask taskContextId;
-			taskId: nextTask taskId;
-			jobId: nextTask jobId;
-			workerId: worker uid)
+	task := slotMutex critical: [nextTask].
+	task
+		ifNil: [^self error: 'Task semaphore signalled without a delivered task'].
+	mqProcessor sendGtMessage: ((GtRrWorkerTaskStartedMessage new)
+				taskContextId: task taskContextId;
+				taskId: task taskId;
+				jobId: task jobId;
+				workerId: worker uid)
 		to: self taskResultDefinition.
-	^ nextTask.
+	^task
 ]
 
 { #category : #private }
@@ -169,10 +204,10 @@ GtRrMqWorkerConnectionStrategy >> registerWith: myself [
 { #category : #'api - running' }
 GtRrMqWorkerConnectionStrategy >> rejectRedeliveredTask: task ackFrame: anAckFrame [
 	"Tasks are typically redelivered because the original worker died or lost connection.
-	Mark the task as failed and notify the runner so it can decide what to do based on the retry strategy."
-
-	ackFrame := anAckFrame.
-	self taskFailed: task with: (Error new messageText: 'Task redelivered').
+	Mark the task as failed and notify the runner so it can decide what to do based on the retry strategy.
+	The redelivered task is never run, so its frame is acknowledged directly, leaving the slot of any running task untouched."
+	self sendTaskFailed: task with: (Error new messageText: 'Task redelivered').
+	mqProcessor write: anAckFrame
 ]
 
 { #category : #accessing }
@@ -236,25 +271,47 @@ GtRrMqWorkerConnectionStrategy >> sendHeartbeat [
 		emit.
 ]
 
+{ #category : #private }
+GtRrMqWorkerConnectionStrategy >> sendTaskFailed: aTaskContext with: anError [
+	"Notify the runner that aTaskContext failed with anError.
+	The ack frame is not touched."
+	| taskFailedMessage executionData |
+	(GtRrWorkerTaskCompletedSignal new)
+		taskId: aTaskContext taskId;
+		message: 'ERROR: ' , anError printString;
+		emit.
+	executionData := self executionDataFromTaskContext: aTaskContext.
+	executionData errorDetails: ((GtRrErrorDetails new)
+				errorMessage: (anError messageText ifEmpty: [anError printString]);
+				trace: anError stackString).
+	taskFailedMessage := (GtRrWorkerTaskFailedMessage new)
+				taskContextId: aTaskContext taskContextId;
+				workerId: worker uid;
+				jobId: aTaskContext jobId;
+				taskId: aTaskContext taskId;
+				executionData: executionData.
+	mqProcessor sendGtMessage: taskFailedMessage to: self taskResultDefinition
+]
+
 { #category : #'api - running' }
 GtRrMqWorkerConnectionStrategy >> setNextTask: aGtRrTask ackFrame: anAckFrame [
 	"Save the supplied task & ackFrame and notify the worker that the task is available.
-	The ackFrame will be sent back to the MQ to notify it that the task is complete and the next one can be delivered."
-
-Stdio stdout
-	<< Time now asString;
-	<< ': set next task start';
-	lf;
-	flush.
-	self assert: nextTask isNil.
-	nextTask := aGtRrTask.
-	ackFrame := anAckFrame.
-	nextTaskSemaphore signal.
-Stdio stdout
-	<< Time now asString;
-	<< ': set next task done';
-	lf;
-	flush.
+	The ackFrame will be sent back to the MQ to notify it that the task is complete and the next one can be delivered.
+	The semaphore is signalled after the slot is released, so that the woken task process can read the slot immediately.
+	An occupied slot is detected under the mutex, but the error is signalled after releasing it, so that error handling doesn't hold the slot."
+	| runningTask |
+	slotMutex critical: 
+			[nextTask
+				ifNil: 
+					[nextTask := aGtRrTask.
+					ackFrame := anAckFrame]
+				ifNotNil: [runningTask := nextTask]].
+	runningTask
+		ifNotNil: 
+			[^self
+				error: 'Task ' , aGtRrTask taskId asString , ' delivered while '
+						, runningTask taskId asString , ' is still running'].
+	nextTaskSemaphore signal
 ]
 
 { #category : #Sysext }
@@ -302,52 +359,26 @@ GtRrMqWorkerConnectionStrategy >> strategyName [
 
 { #category : #private }
 GtRrMqWorkerConnectionStrategy >> taskDone: aTaskContext with: anObject [
-	| taskDoneMessage currentAckFrame |
-
-	GtRrWorkerTaskCompletedSignal new
+	| taskDoneMessage |
+	(GtRrWorkerTaskCompletedSignal new)
 		taskId: aTaskContext taskId;
 		message: 'Success: ' , anObject printString;
 		emit.
-	
-	taskDoneMessage := GtRrWorkerTaskDoneMessage new
-		taskContextId: aTaskContext taskContextId;
-		workerId: worker uid;
-		jobId: aTaskContext jobId;
-		taskId: aTaskContext taskId;
-		executionData: (self executionDataFromTaskContext:  aTaskContext);
-		result: anObject.
+	taskDoneMessage := (GtRrWorkerTaskDoneMessage new)
+				taskContextId: aTaskContext taskContextId;
+				workerId: worker uid;
+				jobId: aTaskContext jobId;
+				taskId: aTaskContext taskId;
+				executionData: (self executionDataFromTaskContext: aTaskContext);
+				result: anObject.
 	mqProcessor sendGtMessage: taskDoneMessage to: self taskResultDefinition.
-	"Ensure that nextTask and ackFrame are nil'd before writing in case the next message starts before this one finishes"
-	currentAckFrame := ackFrame.
-	nextTask := ackFrame := nil.
-	currentAckFrame ifNotNil:
-		[ mqProcessor write: currentAckFrame ].
+	self completeTask: aTaskContext
 ]
 
 { #category : #private }
 GtRrMqWorkerConnectionStrategy >> taskFailed: aTaskContext with: anError [
-	| taskFailedMessage executionData |
-	
-	GtRrWorkerTaskCompletedSignal new
-		taskId: aTaskContext taskId;
-		message: 'ERROR: ' , anError printString;
-		emit.
-		
-	executionData := self executionDataFromTaskContext:  aTaskContext.
-	executionData errorDetails: (GtRrErrorDetails new
-						errorMessage: (anError messageText ifEmpty:
-							[ anError printString ]);
-						trace: anError stackString).
-	taskFailedMessage := GtRrWorkerTaskFailedMessage new
-		taskContextId: aTaskContext taskContextId;
-		workerId: worker uid;
-		jobId: aTaskContext jobId;
-		taskId: aTaskContext taskId;
-		executionData: executionData.
-	mqProcessor sendGtMessage: taskFailedMessage to: self taskResultDefinition.
-	ackFrame ifNotNil:
-		[ mqProcessor write: ackFrame ].
-	nextTask := ackFrame := nil.
+	self sendTaskFailed: aTaskContext with: anError.
+	self completeTask: aTaskContext
 ]
 
 { #category : #accessing }
