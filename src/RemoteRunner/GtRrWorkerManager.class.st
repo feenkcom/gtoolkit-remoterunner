@@ -27,10 +27,11 @@ Class {
 		'taskedWorkerIndices',
 		'processFactory',
 		'pendingStarts',
-		'startingCount',
 		'pendingAnnouncements',
 		'watchdogRun',
-		'watchdogActive'
+		'watchdogActive',
+		'reservations',
+		'announcementMutex'
 	],
 	#classVars : [
 		'SharedAccess'
@@ -68,7 +69,7 @@ GtRrWorkerManager >> addOrRemoveWorkers [
 	remoteRunner
 		critical: [ | poolSize currentSize |
 			poolSize := self poolSize.
-			currentSize := processes size + startingCount + pendingStarts.
+			currentSize := processes size + self startingCount + pendingStarts.
 			poolSize > currentSize
 				ifTrue: [ pendingStarts := pendingStarts + (poolSize - currentSize).
 					self wakeWatchdog ].
@@ -88,17 +89,25 @@ GtRrWorkerManager >> addVmArguments: aCollection [
 
 { #category : #private }
 GtRrWorkerManager >> announcePending [
-	"Make the announcements decided within sharedAccess, in the order they were decided.
+	"Make the announcements decided within sharedAccess, in the order they were decided, see #defer:.
+	Draining and making them is serialised by announcementMutex, so that concurrent callers keep the order. The lock order is announcementMutex, then sharedAccess (taken briefly to drain): called within sharedAccess, the announcements are left pending for the next call outside it. Called from an announcement being made, they are made by the outer call, after the current ones.
+	The handlers run while announcementMutex is held: a handler that blocks (or waits for another announcement's handler) stalls the other callers, the watchdog included. This is accepted, handlers are expected to fork anything long or blocking, so it is rare.
+	If the caller is terminated while it makes a drained batch, the rest of that batch is lost. This is accepted.
+	An error in one announcement doesn't prevent the others, see #evaluateDeferred:.
 	Must be called outside sharedAccess: announcement handlers may run any code, and the restarts stopped announcement reads the end of the last failed worker's log"
 
-	| pending |
-	pending := self
-			criticalIfRunner: [ | decided |
-				decided := pendingAnnouncements.
-				pendingAnnouncements := OrderedCollection new.
-				decided ].
-	remoteRunner ifNil: [ ^ self ].
-	pending do: [ :each | each value ]
+	(remoteRunner notNil and: [ remoteRunner sharedAccess isOwnerProcess ])
+		ifTrue: [ ^ self ].
+	announcementMutex isOwnerProcess ifTrue: [ ^ self ].
+	announcementMutex
+		critical: [ | pending |
+			[ pending := self
+					criticalIfRunner: [ | decided |
+						decided := pendingAnnouncements.
+						pendingAnnouncements := OrderedCollection new.
+						decided ].
+			pending notEmpty ]
+				whileTrue: [ remoteRunner ifNotNil: [ pending do: [ :each | self evaluateDeferred: each ] ] ] ]
 ]
 
 { #category : #accessing }
@@ -151,20 +160,38 @@ GtRrWorkerManager >> changesSync: aBoolean [
 GtRrWorkerManager >> checkFailuresAt: aDateAndTime [
 	"Stop restarting workers if too many failed within the failure window.
 	Without automatic restart there is nothing to stop.
-	The restarts stopped announcement is made outside sharedAccess, see #announcePending: it reads the end of the last failed worker's log.
+	The restarts stopped announcement is made outside sharedAccess, see #announcePending: only the index of the last failed worker is kept here, its log file (whose name may create a file, see #logPrefix) and the log's last error line are resolved then.
 	Must be called within sharedAccess."
 
-	| announcement |
+	| announcement lastIndex |
 	restartsStopped ifTrue: [ ^ self ].
 	failures
 		removeAllSuchThat: [ :each | aDateAndTime - each key > self failureWindow ].
 	(autoRestart and: [ failures size >= self maxFailures ]) ifFalse: [ ^ self ].
 	restartsStopped := true.
 	announcement := self newRestartsStoppedAnnouncement.
+	lastIndex := self lastFailedWorkerIndex.
 	self
-		defer: [ announcement lastErrorLine: (self lastErrorLineIn: announcement lastLogFile).
+		defer: [ lastIndex
+				ifNotNil: [ :anIndex | announcement lastLogFile: (self logFileForIndex: anIndex) ].
+			announcement lastErrorLine: (self lastErrorLineIn: announcement lastLogFile).
 			remoteRunner announceAndLog: announcement.
 			remoteRunner announceStatusMessageWithString: announcement reason ]
+]
+
+{ #category : #private }
+GtRrWorkerManager >> cleanUp: aBlock [
+	"Evaluate aBlock, a cleanup step such as terminating a worker process.
+	An error (e.g. terminating a process whose handle went stale after the image was resumed) unwinds aBlock only, then is reported as a GtRrWorkerManagerCleanupErrorSignal, outside sharedAccess, see #emitCleanupError:, and the caller carries on. Cleanup often runs during unwinding, within sharedAccess, where no handler is active: an unhandled error would open a debugger while sharedAccess is owned. The handler returns normally, it never releases sharedAccess itself.
+	May be called within or outside sharedAccess."
+
+	| error |
+	[ aBlock value ]
+		on: Error
+		do: [ :ex | 
+			error := ex.
+			ex return: nil ].
+	error ifNotNil: [ self emitCleanupError: error ]
 ]
 
 { #category : #accessing }
@@ -217,11 +244,73 @@ GtRrWorkerManager >> deferAnnouncement: anAnnouncement [
 ]
 
 { #category : #private }
+GtRrWorkerManager >> deferReplacementsOf: exitedProcesses by: replacedProcesses with: newProcesses [
+	"Announce, at the next #announcePending, a GtRrWorkerReplacedAnnouncement for each of the exited processes.
+	The new processes are credited in order to the exits they replace, replacedProcesses (those of exitedProcesses that may be replaced, in the same order); the other exits are credited nil.
+	With automatic restart all exits may be replaced, so when the pool shrinks a start may be credited to an exit stopped on purpose rather than to a failed exit of the same pass. The counts are right, this is accepted.
+	Must be called within sharedAccess."
+
+	| replacements |
+	replacements := IdentityDictionary new.
+	1
+		to: (replacedProcesses size min: newProcesses size)
+		do: [ :index | replacements at: (replacedProcesses at: index) put: (newProcesses at: index) ].
+	exitedProcesses
+		do: [ :each | 
+			self
+				deferAnnouncement: (GtRrWorkerReplacedAnnouncement new
+						oldProcess: each;
+						newProcess: (replacements at: each ifAbsent: [ nil ])) ]
+]
+
+{ #category : #private }
 GtRrWorkerManager >> deferStatusMessage: aString [
 	"Announce the status message aString at the next #announcePending, outside sharedAccess.
 	Must be called within sharedAccess."
 
 	self defer: [ remoteRunner announceStatusMessageWithString: aString ]
+]
+
+{ #category : #private }
+GtRrWorkerManager >> emitCleanupError: anException [
+	"Emit a GtRrWorkerManagerCleanupErrorSignal carrying anException.
+	Loggers run synchronously and may do I/O or raise: within sharedAccess the signal is deferred to the next #announcePending, outside it, where an error while emitting is reported like that of any deferred announcement, see #evaluateDeferred:. Outside sharedAccess it is emitted directly, guarded, see #emitGuarded:.
+	May be called within or outside sharedAccess."
+
+	| signal |
+	signal := GtRrWorkerManagerCleanupErrorSignal new
+			exception: anException;
+			yourself.
+	(remoteRunner notNil and: [ remoteRunner sharedAccess isOwnerProcess ])
+		ifTrue: [ self defer: [ signal emit ] ]
+		ifFalse: [ self emitGuarded: signal ]
+]
+
+{ #category : #private }
+GtRrWorkerManager >> emitGuarded: aSignal [
+	"Emit aSignal, one of the receiver's error signals. Loggers run synchronously and may raise: an error while emitting is ignored, so that it can't escape the watchdog or a cleanup, e.g. leave announcementMutex owned by a dead watchdog.
+	May be called within or outside sharedAccess, but within it only for signals that must not wait, see #emitCleanupError:."
+
+	[ aSignal emit ] on: Error do: [ :ex | ex return: nil ]
+]
+
+{ #category : #private }
+GtRrWorkerManager >> evaluateDeferred: aBlock [
+	"Evaluate aBlock, a deferred announcement, see #announcePending.
+	An error unwinds it, then is emitted as a signal, guarded against a failing logger (see #emitGuarded:), so that the other announcements are still made.
+	Must be called outside sharedAccess."
+
+	| error |
+	[ aBlock value ]
+		on: Error
+		do: [ :ex | 
+			error := ex.
+			ex return: nil ].
+	error
+		ifNotNil: [ self
+				emitGuarded: (GtRrWorkerManagerAnnouncementErrorSignal new
+						exception: error;
+						yourself) ]
 ]
 
 { #category : #accessing }
@@ -340,10 +429,30 @@ GtRrWorkerManager >> initialize [
 	taskedWorkerIndices := Set new.
 	processIndices := IdentityDictionary new.
 	pendingStarts := 0.
-	startingCount := 0.
+	reservations := IdentitySet new.
 	pendingAnnouncements := OrderedCollection new.
+	announcementMutex := Monitor new.
 	watchdogRun := 0.
 	watchdogActive := false
+]
+
+{ #category : #testing }
+GtRrWorkerManager >> isCurrentRun: aRun [
+	"Answer a boolean indicating whether the receiver is running the watchdog run aRun, in the image session it was started in.
+	Must be called within sharedAccess."
+
+	^ state = #running
+		and: [ watchdogRun = aRun
+				and: [ currentSession = SessionManager default currentSession ] ]
+]
+
+{ #category : #testing }
+GtRrWorkerManager >> isKnownWorkerIndex: aString [
+	"Answer a boolean indicating whether aString is the index of one of the receiver's worker processes, or of a worker the current watchdog run is starting: such a worker may register, and be assigned a task or stopped, before its process is recorded. What the runner reports about it then applies once it is recorded, or is forgotten if it isn't, see #releaseReservation:.
+	Must be called within sharedAccess."
+
+	^ (processIndices includes: aString)
+		or: [ reservations anySatisfy: [ :each | each includes: aString ] ]
 ]
 
 { #category : #private }
@@ -381,6 +490,17 @@ GtRrWorkerManager >> lastErrorLineIn: aFileReferenceOrNil [
 		(each includesSubstring: red) ifTrue: [ 
 			^ ((each copyReplaceAll: red with: '') copyReplaceAll: reset with: '') trimBoth ] ].
 	^ nil
+]
+
+{ #category : #private }
+GtRrWorkerManager >> lastFailedWorkerIndex [
+	"Answer the index of the last failed worker that has one (a worker that couldn't be started has none), or nil.
+	Must be called within sharedAccess."
+
+	^ failures reversed
+		detect: [ :each | each value isNotNil ]
+		ifFound: [ :each | each value ]
+		ifNone: [ nil ]
 ]
 
 { #category : #private }
@@ -433,7 +553,7 @@ GtRrWorkerManager >> missingWorkerCountReplacing: aNumberReplaceable [
 	Must be called within sharedAccess."
 
 	| missing |
-	missing := self poolSize - processes size - startingCount max: 0.
+	missing := self poolSize - processes size - self startingCount max: 0.
 	self canStartWorkers ifTrue: [ ^ missing ].
 	^ missing
 		min: pendingStarts
@@ -443,20 +563,14 @@ GtRrWorkerManager >> missingWorkerCountReplacing: aNumberReplaceable [
 { #category : #private }
 GtRrWorkerManager >> newRestartsStoppedAnnouncement [
 	"Answer the announcement describing why the restarts were stopped.
-	The log is the one of the last failed worker that has one (a worker that couldn't be started has none). Its last error line is read outside sharedAccess, see #checkFailuresAt:.
+	The log of the last failed worker and its last error line are resolved outside sharedAccess, see #checkFailuresAt:.
 	Must be called within sharedAccess."
 
-	| lastLogFile |
-	lastLogFile := failures reversed
-			detect: [ :each | each value isNotNil ]
-			ifFound: [ :each | self logFileForIndex: each value ]
-			ifNone: [ nil ].
 	^ GtRrWorkerRestartsStoppedAnnouncement new
 		reason: self restartsStoppedDescription;
 		failures: failures asArray;
 		poolSize: self poolSize;
-		runningWorkerCount: (processes select: #isRunning) size;
-		lastLogFile: lastLogFile
+		runningWorkerCount: (processes select: #isRunning) size
 ]
 
 { #category : #private }
@@ -521,6 +635,8 @@ GtRrWorkerManager >> newWorkerLocalProcessArgumentsFor: someSettings index: aStr
 { #category : #private }
 GtRrWorkerManager >> newWorkerLocalProcessIndex: aString [
 	"Spawn the local worker image with the supplied index and answer its process.
+	From the moment spawn answers until the process is answered, it is terminated if this is curtailed (termination, or an error, e.g. while subscribing it to the image shutdown): the caller never sees it, nothing else would stop it.
+	A termination inside spawn itself, once the OS process has started, can still leave it running: that is library code, this is accepted.
 	Must be called outside sharedAccess."
 
 	| builder process logFile |
@@ -533,7 +649,8 @@ GtRrWorkerManager >> newWorkerLocalProcessIndex: aString [
 			fileStderr: logFile;
 			workingDirectory: settings workingDirectory resolve fullName.
 	process := builder createNativeCommand spawn.
-	process terminateOnShutdown.
+	[ process terminateOnShutdown ]
+		ifCurtailed: [ self cleanUp: [ process terminate ] ].
 	^ process
 ]
 
@@ -558,7 +675,7 @@ GtRrWorkerManager >> noWorkersExpectedReason [
 		ifTrue: [ ^ 'No worker can run this job: the image session changed, workers are not restarted' ].
 	state = #running ifFalse: [ ^ nil ].
 	(self canStartWorkers
-		or: [ startingCount + pendingStarts > 0
+		or: [ self startingCount + pendingStarts > 0
 				or: [ processes
 						anySatisfy: [ :each | each isRunning or: [ self isReplacedOnExit: each ] ] ] ])
 		ifTrue: [ ^ nil ].
@@ -674,27 +791,40 @@ GtRrWorkerManager >> recordProcess: aProcess index: aString [
 ]
 
 { #category : #private }
-GtRrWorkerManager >> recordStartedProcesses: aCollection reserved: anInteger run: aRun error: anErrorOrNil [
-	"Record the worker processes started outside sharedAccess (index -> process) and answer them.
-	If the receiver stopped running meanwhile (shut down, or started again), terminate them instead and answer an empty collection: nothing else would stop them.
-	A worker that couldn't be started counts as a failure.
+GtRrWorkerManager >> recordStartedProcess: aProcess index: aString reservation: aReservation run: aRun [
+	"Record the worker process just started outside sharedAccess for the index aString of aReservation, and answer true.
+	It is recorded as soon as it is started, so that the runner's messages about the worker (assigned a task, stopped) are not lost, see #workerAssignedTask: and #workerStopped:. Those received while it was being started apply to it, they are kept by index.
+	The index is recorded first and removed from aReservation last, so that a termination between the steps can't leave a process in processes without its index.
+	If the receiver no longer runs the watchdog run aRun (shut down, started again, or the image session changed), terminate it instead (an error doing so is handled, see #cleanUp:) and answer false: nothing else would stop it, and the remaining workers of aReservation must not be started.
 	Must be called within sharedAccess."
 
-	startingCount := startingCount - anInteger.
-	(state = #running and: [ watchdogRun = aRun ])
-		ifFalse: [ aCollection do: [ :each | each value terminate ].
-			^ #() ].
-	aCollection
-		do: [ :each | 
-			self recordProcess: each value index: each key.
-			processes add: each value ].
-	anErrorOrNil ifNotNil: [ :anError | self noteFailedStart: anError ].
-	^ aCollection collect: [ :each | each value ]
+	(self isCurrentRun: aRun)
+		ifFalse: [ self cleanUp: [ aProcess terminate ].
+			^ false ].
+	self recordProcess: aProcess index: aString.
+	processes add: aProcess.
+	aReservation remove: aString ifAbsent: [  ].
+	^ true
 ]
 
 { #category : #'api - worker' }
 GtRrWorkerManager >> registerWorker: aWorkerConnection [
 	"Do nothing"
+]
+
+{ #category : #private }
+GtRrWorkerManager >> releaseReservation: aReservation [
+	"Stop counting the indices of aReservation that were not recorded as starting, and forget what the runner reported about them (assigned a task, stopped on purpose): they will never be recorded, see #isKnownWorkerIndex:.
+	An index that was recorded but not yet removed from aReservation (the watchdog was terminated in between, see #recordStartedProcess:index:reservation:run:) belongs to a live worker: its marks are kept.
+	Releasing a reservation twice, or a reservation of a previous run (no longer counted, see #startWatchdog), changes nothing more.
+	Must be called within sharedAccess."
+
+	aReservation
+		do: [ :each | 
+			(processIndices includes: each)
+				ifFalse: [ taskedWorkerIndices remove: each ifAbsent: [  ].
+					stoppedWorkerIndices remove: each ifAbsent: [  ] ] ].
+	reservations remove: aReservation ifAbsent: [  ]
 ]
 
 { #category : #accessing }
@@ -748,14 +878,14 @@ GtRrWorkerManager >> removeWorkers: anInteger [
 ]
 
 { #category : #private }
-GtRrWorkerManager >> reserveWorkerIndices: anInteger [
-	"Answer anInteger new worker indices (Strings) for workers about to be started, see #startWorkerProcessesIndexed:into:.
-	They count as starting until #recordStartedProcesses:reserved:run:error:.
+GtRrWorkerManager >> reserveWorkerIndices: anInteger in: aReservation [
+	"Add anInteger new worker indices (Strings) to aReservation, an empty OrderedCollection, for the workers that the current watchdog run is about to start, see #startWorkersReserved:run:.
+	Its indices count as starting (see #startingCount) until they are recorded, see #recordStartedProcess:index:reservation:run:, or the reservation is released, see #releaseReservation:. The caller creates aReservation beforehand, so that it can release it however its pass ends.
 	Must be called within sharedAccess."
 
-	startingCount := startingCount + anInteger.
-	^ (1 to: anInteger)
-		collect: [ :each | (workerIndex := workerIndex + 1) asString ]
+	anInteger
+		timesRepeat: [ aReservation add: (workerIndex := workerIndex + 1) asString ].
+	reservations add: aReservation
 ]
 
 { #category : #testing }
@@ -795,20 +925,22 @@ GtRrWorkerManager >> retryWorkerStartup [
 
 { #category : #private }
 GtRrWorkerManager >> runWatchdogPassFor: aRun [
-	"Run a watchdog pass, unless a newer run started.
-	An error unwinds the pass, which releases sharedAccess, and is emitted as a signal once released. The watchdog carries on with its next pass"
+	"Run a watchdog pass of the run aRun, unless a newer run started, see #watchDogCheckFor:.
+	An error unwinds the pass, which releases sharedAccess, and is emitted as a signal once released, guarded against a failing logger (see #emitGuarded:). The watchdog carries on with its next pass. The workers replaced by a pass cut short by an error are not announced, but anything the pass deferred before the error is, outside sharedAccess"
 
 	| error |
 	watchdogRun = aRun ifFalse: [ ^ self ].
-	[ self watchDogCheck ]
+	[ self watchDogCheckFor: aRun ]
 		on: Error
 		do: [ :ex | 
 			error := ex.
 			ex return: nil ].
 	error
-		ifNotNil: [ GtRrWorkerManagerWatchdogErrorSignal new
-				exception: error;
-				emit ]
+		ifNotNil: [ self
+				emitGuarded: (GtRrWorkerManagerWatchdogErrorSignal new
+						exception: error;
+						yourself).
+			self announcePending ]
 ]
 
 { #category : #accessing }
@@ -826,7 +958,8 @@ GtRrWorkerManager >> shutdown [
 GtRrWorkerManager >> shutdownLocalWorkers [
 	"Stop the watchdog and terminate the worker processes.
 	Within sharedAccess, so that the watchdog can't record workers that would be left running.
-	The watchdog isn't terminated, it might be starting workers: it terminates them itself, see #recordStartedProcesses:reserved:run:error:, then ends"
+	The watchdog isn't terminated, it might be starting workers: it terminates them itself, see #recordStartedProcess:index:reservation:run:, then ends.
+	Never terminate the watchdog from a process that owns sharedAccess: the terminating process waits for the watchdog's unwind blocks, which need sharedAccess, so it would deadlock"
 
 	self
 		criticalIfRunner: [ state := #stopped.
@@ -870,39 +1003,72 @@ GtRrWorkerManager >> startLocalWorkersFor: aGtRrJobContext [
 
 { #category : #private }
 GtRrWorkerManager >> startWatchdog [
-	"Start a new run of the watchdog, the only process that starts workers while the receiver is running, see #watchDogCheck.
-	The watchdog of a previous run ends on its own.
+	"Start a new run of the watchdog, the only process that starts workers while the receiver is running, see #watchDogCheckFor:.
+	The watchdog of a previous run ends on its own, terminating the workers it still starts. Its reservations no longer count, see #startingCount.
 	Must be called within sharedAccess."
 
 	state := #running.
 	currentSession := SessionManager default currentSession.
 	watchdogRun := watchdogRun + 1.
+	reservations := IdentitySet new.
 	watchdogSemaphore := Semaphore new.
 	self forkWatchdog
 ]
 
 { #category : #private }
-GtRrWorkerManager >> startWorkerProcessesIndexed: aCollection into: started [
-	"Start a worker process for each of the supplied worker indices, adding index -> process to started.
-	Stop at the first worker that can't be started and answer its error, or nil: it counts as one failure, and a later watchdog pass tries again.
-	An error doesn't abort the watchdog pass, the processes already started must be recorded.
+GtRrWorkerManager >> startWorkersReserved: aReservation run: aRun [
+	"Start a worker process for each index of aReservation, recording each as soon as it is started, see #recordStartedProcess:index:reservation:run:.
+	Answer the recorded processes -> the error of the worker that couldn't be started, or nil.
+	Stop at the first worker that can't be started: it counts as one failure, and a later watchdog pass tries again. Its error is emitted as a signal, guarded against a failing logger, see #emitGuarded:. Stop as well once the receiver no longer runs the watchdog run aRun: this is checked before each start too, e.g. a shutdown during the wait on Windows starts no further worker.
+	If this is curtailed (error or termination), a process started but not recorded is terminated. The caller releases aReservation.
 	Must be called outside sharedAccess: starting a process takes time, and on Windows each worker gets a second before the next one starts"
 
-	| isWindows |
+	| isWindows indices recorded error process position |
 	isWindows := OSPlatform current isWindows.
-	aCollection
-		doWithIndex: [  "Pharo writes a number of files during startup.
-		Windows locks these files causing the workers to fail during startup,
-		give each worker a fighting chance to get going.":index :count | 
-			(isWindows and: [ count > 1 ]) ifTrue: [ 1 second wait ].
-			[ started add: index -> (self newWorkerProcessIndex: index) ]
-				on: Error
-				do: [ :ex | 
-					GtRrWorkerStartErrorSignal new
-						exception: ex;
-						emit.
-					^ ex ] ].
-	^ nil
+	indices := aReservation copy.
+	recorded := OrderedCollection new.
+	position := 0.
+	[ [ position < indices size and: [ error isNil ] ]
+		whileTrue: [ | index |
+			position := position + 1.
+			index := indices at: position.	"Pharo writes a number of files during startup.
+			Windows locks these files causing the workers to fail during startup,
+			give each worker a fighting chance to get going."
+			(isWindows and: [ position > 1 ]) ifTrue: [ 1 second wait ].
+			(self criticalIfRunner: [ self isCurrentRun: aRun ])
+				ifFalse: [ position := indices size ]
+				ifTrue: [ process := nil.
+					process := [ self newWorkerProcessIndex: index ]
+							on: Error
+							do: [ :ex | 
+								error := ex.
+								ex return: nil ].
+					process
+						ifNotNil: [ (self
+								criticalIfRunner: [ self
+										recordStartedProcess: process
+										index: index
+										reservation: aReservation
+										run: aRun ])
+								ifTrue: [ recorded add: process ]
+								ifFalse: [ position := indices size ].
+							process := nil ] ] ] ]
+		ifCurtailed: [ process ifNotNil: [ :aProcess | self terminateUnlessRecorded: aProcess ] ].
+	error
+		ifNotNil: [ self
+				emitGuarded: (GtRrWorkerStartErrorSignal new
+						exception: error;
+						yourself) ].
+	^ recorded -> error
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> startingCount [
+	"Answer the number of workers that the current watchdog run reserved and hasn't recorded yet, see #reserveWorkerIndices:in:.
+	The reservations of a previous run are not counted: that run terminates the workers it still starts, see #recordStartedProcess:index:reservation:run:.
+	Must be called within sharedAccess."
+
+	^ reservations inject: 0 into: [ :sum :each | sum + each size ]
 ]
 
 { #category : #'start-stop' }
@@ -917,6 +1083,14 @@ GtRrWorkerManager >> state [
 	^ state
 ]
 
+{ #category : #accessing }
+GtRrWorkerManager >> stoppedWorkerIndices [
+	"Answer a copy of the indices of the workers that the runner stopped on purpose, see #workerStopped:.
+	Must be called within sharedAccess."
+
+	^ stoppedWorkerIndices copy
+]
+
 { #category : #ui }
 GtRrWorkerManager >> summaryAttributes [
 
@@ -926,53 +1100,98 @@ GtRrWorkerManager >> summaryAttributes [
 		yourself
 ]
 
+{ #category : #accessing }
+GtRrWorkerManager >> taskedWorkerIndices [
+	"Answer a copy of the indices of the workers that were assigned a task, see #workerAssignedTask:.
+	Must be called within sharedAccess."
+
+	^ taskedWorkerIndices copy
+]
+
+{ #category : #private }
+GtRrWorkerManager >> terminateUnlessRecorded: aProcess [
+	"Terminate aProcess, a worker process started by a watchdog pass that was curtailed (error or termination), unless it was recorded: nothing else would stop it.
+	The decision is taken within sharedAccess: if the pass was curtailed after its index was recorded but before it was added to processes, the index is forgotten too, so that it doesn't stay known, see #isKnownWorkerIndex:. Only the unwinding watchdog could record aProcess, so it can't be recorded meanwhile.
+	The process is terminated outside sharedAccess, an error doing so is handled and reported directly, see #cleanUp:.
+	Must be called outside sharedAccess."
+
+	| recorded |
+	recorded := self
+			criticalIfRunner: [ (processes identityIncludes: aProcess)
+					or: [ processIndices removeKey: aProcess ifAbsent: [  ].
+						false ] ].
+	recorded
+		ifFalse: [ self cleanUp: [ aProcess isRunning ifTrue: [ aProcess terminate ] ] ]
+]
+
 { #category : #private }
 GtRrWorkerManager >> wakeWatchdog [
 	"Let the watchdog check the workers now.
-	Fork it again if it ended, e.g. without automatic restart it ends once no worker process is left.
+	Fork it again if it ended, e.g. without automatic restart it ends once no worker process is left, or if it was terminated or is being terminated: a watchdog being terminated is only terminated once its unwind blocks, which need sharedAccess, have run.
+	This is the only place a terminated watchdog is replaced (pool growth, #retryWorkerStartup): #signalWatchdog doesn't fork one.
 	Must be called within sharedAccess."
 
 	state = #running ifFalse: [ ^ self ].
-	watchdogActive ifFalse: [ self forkWatchdog ].
+	(watchdogActive not
+		or: [ watchDog isNil or: [ watchDog isTerminated or: [ watchDog isTerminating ] ] ])
+		ifTrue: [ self forkWatchdog ].
 	self signalWatchdog
 ]
 
 { #category : #private }
 GtRrWorkerManager >> watchDogCheck [
+	"Run a watchdog pass for the current run, see #watchDogCheckFor:"
+
+	self watchDogCheckFor: watchdogRun
+]
+
+{ #category : #private }
+GtRrWorkerManager >> watchDogCheckFor: aRun [
 	"Check for workers that exited, then start the missing workers up to the pool size if appropriate, see #missingWorkerCountReplacing:.
 	Workers that exit on their own before running a task are failures, see #noteExitedProcesses:at:.
-	sharedAccess is held only to decide and record: the worker processes are started, the worker logs read and the announcements made outside it"
+	sharedAccess is held only to decide and record: the worker processes are started, the worker logs read and the announcements made outside it.
+	The pass belongs to the watchdog run aRun: it does nothing if, once within sharedAccess, the receiver no longer runs aRun (e.g. it was shut down while the pass waited for sharedAccess), and stops starting workers as soon as that happens, see #startWorkersReserved:run:. A session change is noted within sharedAccess, and only while aRun is still the current run, so that it can't overwrite a concurrent restart.
+	The reservation is created before it is filled within sharedAccess, so that however the pass ends (error or termination, even right after sharedAccess is released) the workers it reserved and didn't record stop counting as starting, see #releaseReservation:. The release runs once the unwinding has released sharedAccess, see #cleanUp:.
+	A pass cut short by an error doesn't announce the workers it replaced, see #runWatchdogPassFor:"
 
-	| run exited indices started startError kept |
+	| exited replacing reservation outcome decided |
 	state = #running ifFalse: [ ^ self ].	"Terminate if the session has changed to prevent the possibility of accidentally starting workers because the image was saved in an inconsistent state."
 	currentSession = SessionManager default currentSession
-		ifFalse: [ state := #sessionIdChanged.
-			^ self ].	"Decide which workers to replace and how many to start"
-	self
-		criticalIfRunner: [ | replaceable |
-			run := watchdogRun.
-			exited := processes reject: #isRunning.
-			processes removeAll: exited.
-			replaceable := self noteExitedProcesses: exited at: DateAndTime now.
-			indices := self
-					reserveWorkerIndices: (self missingWorkerCountReplacing: replaceable size).
-			pendingStarts := 0 ].	"Start them"
-	started := OrderedCollection new.
-	[ startError := self startWorkerProcessesIndexed: indices into: started ]
-		ifCurtailed: [ self criticalIfRunner: [ startingCount := startingCount - indices size ].
-			started do: [ :each | each value terminate ] ].	"Record them"
-	self
-		criticalIfRunner: [ kept := self
-					recordStartedProcesses: started
-					reserved: indices size
-					run: run
-					error: startError.
-			exited
-				withIndexDo: [ :each :index | 
+		ifFalse: [ self
+				criticalIfRunner: [ (state = #running and: [ watchdogRun = aRun ])
+						ifTrue: [ state := #sessionIdChanged ] ].
+			^ self ].
+	reservation := OrderedCollection new.
+	decided := false.
+	[  "Decide which workers to replace and how many to start"self
+		criticalIfRunner: [ (self isCurrentRun: aRun)
+				ifTrue: [ | replaceable |
+					exited := processes reject: #isRunning.
+					processes removeAll: exited.
+					replaceable := self noteExitedProcesses: exited at: DateAndTime now.
+					replacing := self canStartWorkers
+							ifTrue: [ exited ]
+							ifFalse: [ self canReplaceStoppedWorkers ifTrue: [ replaceable ] ifFalse: [ #() ] ].
 					self
-						deferAnnouncement: (GtRrWorkerReplacedAnnouncement new
-								oldProcess: each;
-								newProcess: (kept at: index ifAbsent: [ nil ])) ] ].
+						reserveWorkerIndices: (self missingWorkerCountReplacing: replaceable size)
+						in: reservation.
+					pendingStarts := 0.
+					decided := true ] ].
+	decided
+		ifTrue: [  "Start them, each is recorded as soon as it is started"outcome := self
+					startWorkersReserved: reservation
+					run: aRun.	"Note the outcome"
+			self
+				criticalIfRunner: [ self releaseReservation: reservation.
+					(outcome value notNil and: [ self isCurrentRun: aRun ])
+						ifTrue: [ self noteFailedStart: outcome value ].
+					self
+						deferReplacementsOf: exited
+						by: replacing
+						with: outcome key ] ] ]
+		ifCurtailed: [ self
+				criticalIfRunner: [ self cleanUp: [ self releaseReservation: reservation ] ] ].
+	decided ifFalse: [ ^ self ].
 	self announcePending.
 	remoteRunner
 		ifNotNil: [ :aRemoteRunner | aRemoteRunner terminateJobsOnNoWorkers ]
@@ -995,11 +1214,12 @@ GtRrWorkerManager >> watchdogContinuesFor: aRun [
 GtRrWorkerManager >> workerAssignedTask: aWorkerConnection [
 	"The runner assigned a task to the supplied worker.
 	From now on its exit is not a failure: a worker that exits while running a task (e.g. a test that crashes the VM) is handled by the task retry strategy, and the watchdog replaces it, see #noteExitedProcesses:at:.
+	A worker whose process is still being started counts too, see #isKnownWorkerIndex:.
 	Must be called within sharedAccess."
 
 	aWorkerConnection attributes
 		at: #gtRrWorkerIndex
-		ifPresent: [ :index | (processIndices includes: index) ifTrue: [ taskedWorkerIndices add: index ] ]
+		ifPresent: [ :index | (self isKnownWorkerIndex: index) ifTrue: [ taskedWorkerIndices add: index ] ]
 ]
 
 { #category : #accessing }
@@ -1025,12 +1245,12 @@ GtRrWorkerManager >> workerCountCalculator: anObject [
 { #category : #'api - worker' }
 GtRrWorkerManager >> workerStopped: aWorkerConnection [
 	"The runner is stopping the supplied worker on purpose (job terminated, pool reduced, heartbeat lost, runner stopped).
-	Its exit is not a failure."
+	Its exit is not a failure.
+	A worker whose process is still being started counts too, see #isKnownWorkerIndex:"
 
 	aWorkerConnection attributes
 		at: #gtRrWorkerIndex
 		ifPresent: [ :index | 
-			remoteRunner critical: 
-				[ (processIndices includes: index) ifTrue: 
-					[ stoppedWorkerIndices add: index ] ] ]
+			remoteRunner
+				critical: [ (self isKnownWorkerIndex: index) ifTrue: [ stoppedWorkerIndices add: index ] ] ]
 ]

@@ -65,6 +65,50 @@ GtRrPluggableManagerExamples >> mqStoppedWorkerIsNotAFailure [
 ]
 
 { #category : #examples }
+GtRrPluggableManagerExamples >> mqTaskStartedAfterItsContextIsGoneMarksTheWorker [
+	"A task-started message for a task that is no longer considered executing (e.g. it timed out meanwhile) still tells the worker manager that the registered worker was assigned a task: the worker runs it, so its exit is not a failure.
+	The worker is put directly in the runner's registered workers: the runner has no server manager to register it through"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager runner process connection workerTaskContext |
+	workerManager := self workerManager.
+	runner := self mqRunnerWith: workerManager.
+	process := (self exitedProcesses: 1) first.
+	connection := GtRrMqWorkerConnection new
+			remoteRunner: runner;
+			attributes: (GtStringContentDictionary new
+					at: #id put: 'example-worker-1';
+					at: #gtRrWorkerIndex put: '1';
+					yourself);
+			yourself.
+	[ runner
+		critical: [ workerManager recordProcess: process index: '1'.
+			(runner instVarNamed: #registeredWorkers)
+				at: 'example-worker-1'
+				put: connection ].
+	runner submitJob: (GtRrTasksJob new tasks: {GtRrExampleValueTask new}).
+	self assert: runner server sentTaskContexts size equals: 1.
+	workerTaskContext := runner server sentTaskContexts first.
+	runner
+		critical: [ runner currentlyExecutingTasks removeKey: workerTaskContext taskContextId.
+			self deny: (workerManager isReplacedOnExit: process) ].
+	GtRrWorkerTaskStartedMessage new
+		taskContextId: workerTaskContext taskContextId;
+		taskId: workerTaskContext taskId;
+		jobId: workerTaskContext jobId;
+		workerId: 'example-worker-1';
+		processMq: nil
+			processor: nil
+			for: runner managerStartupAndShutdown.
+	runner
+		critical: [ self assert: workerManager taskedWorkerIndices asArray equals: #('1').
+			self assert: (workerManager isReplacedOnExit: process) ] ]
+		ensure: [ runner stopTimeoutManager ].
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrPluggableManagerExamples >> mqTaskStartedWorkerIsNotAFailure [
 	"An MQ worker takes its task from the queue, then tells the runner that it started it.
 	The runner passes this on to the pluggable manager's worker manager, so the worker's exit is not a failure.
@@ -142,20 +186,21 @@ GtRrPluggableManagerExamples >> restartsReachTheWorkerManager [
 
 { #category : #examples }
 GtRrPluggableManagerExamples >> withoutWorkerManager [
-	"Without a worker manager the runner restarts no worker: there are no restarts to stop or retry, and stopping a worker needs no bookkeeping"
+	"Without a worker manager the runner restarts no worker: there are no restarts to stop or retry, and assigning a task to a worker or stopping it needs no bookkeeping"
 
 	<gtExample>
 	<return: #GtRrPluggableManager>
-	| manager |
+	| manager connection |
 	manager := GtRrPluggableManager new.
+	connection := GtRrMqWorkerConnection new
+			attributes: (GtStringContentDictionary new
+					at: #gtRrWorkerIndex put: '1';
+					yourself);
+			yourself.
 	self deny: manager workerRestartsStopped.
 	manager retryWorkerStartup.
-	manager
-		workerStopped: (GtRrMqWorkerConnection new
-				attributes: (GtStringContentDictionary new
-						at: #gtRrWorkerIndex put: '1';
-						yourself);
-				yourself).
+	manager workerAssignedTask: connection.
+	manager workerStopped: connection.
 	self assert: manager noWorkersExpectedReason isNil.
 	self deny: manager workerRestartsStopped.
 	^ manager
