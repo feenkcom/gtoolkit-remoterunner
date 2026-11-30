@@ -75,37 +75,46 @@ GtRemoteRunnerStompMqExamples >> mqTaskMessage [
 	"Confirm basic ability to send a command message"
 	<gtExample>
 	| worker workerCommandChannelDefinition messageChannelDefinition workerSemaphore runner runnerCommandChannelDefinition times |
-
+	
 	self setUp.
 	times := OrderedCollection new: 5.
 	workerSemaphore := Semaphore new.
-	workerCommandChannelDefinition  := GtRrStompMqProcessor workerControlDefinitionFor: '1'.
-	messageChannelDefinition  := GtRrStompMqProcessor taskQueueDefinitionFor: GtRrMqServer taskQueueBaseName.
+	workerCommandChannelDefinition := GtRrStompMqProcessor
+			workerControlDefinitionFor: '1'.
+	messageChannelDefinition := GtRrStompMqProcessor
+			taskQueueDefinitionFor: GtRrMqServer taskQueueBaseName.
 	worker := GtRrStompMqProcessor new
-		commandChannelDefinition: workerCommandChannelDefinition;
-		commandCallback: [ :mqMessage1 :gtMessage1 :owner1 |
-			self error: 'Shouldn''t be called' ];
-		messageChannelDefinition: messageChannelDefinition;
-		taskCallback: [ :mqMessage1 :gtMessage1 :owner1 |
-			gtMessage1 seconds seconds wait.
-			times add: Time microsecondClockValue.
-			times size = 5 ifTrue:
-				[ workerSemaphore signal ].
-			worker write: mqMessage1 ackFrame ].
-	runnerCommandChannelDefinition := GtRrStompMqProcessor runnerControlChannelDefinitionFor: 'runner_control'.
+			commandChannelDefinition: workerCommandChannelDefinition;
+			commandCallback: [ :mqMessage1 :gtMessage1 :owner1 | self error: 'Shouldn''t be called' ];
+			messageChannelDefinition: messageChannelDefinition;
+			taskCallback: [ :mqMessage1 :gtMessage1 :owner1 | 
+				gtMessage1 seconds seconds wait.
+				times add: Time microsecondClockValue.
+				times size = 5 ifTrue: [ workerSemaphore signal ].
+				worker write: mqMessage1 ackFrame ].
+	runnerCommandChannelDefinition := GtRrStompMqProcessor
+			runnerControlChannelDefinitionFor: 'runner_control'.
 	runner := GtRrStompMqProcessor new
-		commandChannelDefinition: runnerCommandChannelDefinition.
+			commandChannelDefinition: runnerCommandChannelDefinition.
 
-	[ worker start; subscribeToTaskMessages.
+	[ worker
+		start;
+		subscribeToTaskMessages.
 	runner start.
-	5 timesRepeat:
-		[ runner sendGtMessage: (GtRrWaitMessage new seconds: 1)
-			to: messageChannelDefinition ].
-	self waitOn: workerSemaphore for: 20 description: 'Command not received'.
+	5
+		timesRepeat: [ runner
+				sendGtMessage: (GtRrWaitMessage new seconds: 1)
+				to: messageChannelDefinition ].
+	self
+		waitOn: workerSemaphore
+		for: 20
+		description: 'Command not received'.
 	self assert: times size equals: 5.
-	self assert: (times last - times first / 1000) > 4000
-		description: 'Message returned prematurely'. ]
-			ensure: [ worker ifNotNil: #stop. runner ifNotNil: #stop. ].
+	self
+		assert: (times last - times first) / 1000 > 4000
+		description: 'Message returned prematurely' ]
+		ensure: [ worker ifNotNil: [ :v | v stop ].
+			runner ifNotNil: [ :v | v stop ] ]
 ]
 
 { #category : #'private - helpers' }

@@ -4,24 +4,38 @@ Class {
 	#category : #'RemoteRunner-MQ-Runner'
 }
 
+{ #category : #private }
+GtRemoteRunnerMq >> addNotStartedTimeoutFor: taskContext [
+	"Watch the supplied task until it has started, unless the job timeout fires first.
+	Must be called within sharedAccess."
+	| timeout deadline |
+	timeout := GtRrTaskNotStartedTimeout notStartedTimeout.
+	deadline := DateAndTime now + timeout.
+	(taskContext needsNotStartedTimeoutBefore: deadline) ifFalse: [^self].
+	timeoutManager addContext: (GtRrTaskNotStartedTimeout
+				taskContext: taskContext
+				timeout: timeout
+				deadline: deadline)
+]
+
 { #category : #adding }
 GtRemoteRunnerMq >> addTaskContext: taskContext [
 	"Submit the supplied task for processing."
-
-	self critical:
-		[ (self isRunning and: [ taskContext jobContext isStarted ]) ifFalse: [ ^ self ].
-		server sendWorkerTaskContext: taskContext asWorkerTaskContext.
-		self addCurrentlyExecutingTask: taskContext ]
+	self critical: 
+			[(self isRunning and: [taskContext jobContext isStarted]) ifFalse: [^self].
+			server sendWorkerTaskContext: taskContext asWorkerTaskContext.
+			self addCurrentlyExecutingTask: taskContext.
+			self addNotStartedTimeoutFor: taskContext]
 ]
 
 { #category : #adding }
 GtRemoteRunnerMq >> addTaskContextFirst: taskContext [
 	"Add the supplied taskContext to the front of the queue."
-
-	self critical:
-		[ (self isRunning and: [ taskContext jobContext isStarted ]) ifFalse: [ ^ self ].
-		server sendWorkerTaskContextFirst: taskContext asWorkerTaskContext.
-		self addCurrentlyExecutingTask: taskContext ]
+	self critical: 
+			[(self isRunning and: [taskContext jobContext isStarted]) ifFalse: [^self].
+			server sendWorkerTaskContextFirst: taskContext asWorkerTaskContext.
+			self addCurrentlyExecutingTask: taskContext.
+			self addNotStartedTimeoutFor: taskContext]
 ]
 
 { #category : #accessing }

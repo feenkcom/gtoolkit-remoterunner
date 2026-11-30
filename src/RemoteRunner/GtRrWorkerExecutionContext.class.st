@@ -11,7 +11,9 @@ Class {
 		'timeout',
 		'semaphore',
 		'timeoutProcess',
-		'exceptionHandlingStrategy'
+		'exceptionHandlingStrategy',
+		'isTaskReported',
+		'reportMutex'
 	],
 	#category : #'RemoteRunner-Worker'
 }
@@ -67,9 +69,36 @@ GtRrWorkerExecutionContext >> forkAndRun [
 
 { #category : #accessing }
 GtRrWorkerExecutionContext >> initialize [
-
 	super initialize.
 	semaphore := Semaphore new.
+	isTaskReported := false.
+	reportMutex := Mutex new
+]
+
+{ #category : #accessing }
+GtRrWorkerExecutionContext >> reportTaskDone: anObject [
+	"Report to the worker that the receiver's task completed with anObject as its result, and signal the task's completion, unless the task has already been reported."
+	self reportTaskWith: [worker taskDone: taskContext with: anObject]
+]
+
+{ #category : #accessing }
+GtRrWorkerExecutionContext >> reportTaskFailed: anError [
+	"Report to the worker that the receiver's task failed with anError, and signal the task's completion, unless the task has already been reported."
+	self reportTaskWith: [worker taskFailed: taskContext with: anError]
+]
+
+{ #category : #private }
+GtRrWorkerExecutionContext >> reportTaskWith: aBlock [
+	"Evaluate aBlock to report the receiver's task to the worker, and signal the task's completion, unless the task has already been reported.
+	The task process and the forked #ifCurtailed: notification can both report the task, so each task is reported at most once (see feenkcom/gtoolkit#5333).
+	The report is made under reportMutex: a concurrent report waits until this one has finished, and is then ignored.  The mutex is reentrant and the task is only marked as reported once aBlock has completed, so a report that fails doesn't suppress the report of its failure: with the headless strategy, an error signalled during the report (e.g. the result can't be serialised, or the timeout is signalled) is reported by the strategy's exception handler from the same process; with the other strategies the error escapes the task and the forked #ifCurtailed: notification reports the task as terminated unexpectedly.
+	The completion is signalled in an ensure: block, so that an exception signalled between marking the task as reported and signalling the completion can't leave the worker waiting.  If the failure of a report is itself reported, the completion is signalled twice, which is harmless as the semaphore belongs to this task only."
+	reportMutex critical: 
+			[isTaskReported ifTrue: [^self].
+			
+			[aBlock value.
+			isTaskReported := true]
+					ensure: [isTaskReported ifTrue: [self signalTaskCompletion]]]
 ]
 
 { #category : #accessing }

@@ -35,17 +35,13 @@ GtRrTaskHeadlessExceptionStrategy class >> startMcpServer: aValueable [
 { #category : #accessing }
 GtRrTaskHeadlessExceptionStrategy >> handleException: anException workerContext: aGtRrWorkerContext [
 	| infoException |
-
-	infoException := (anException class == UnhandledError)
-		ifTrue: [ anException exception ]
-		ifFalse: [ anException ].
+	infoException := anException class == UnhandledError
+				ifTrue: [anException exception]
+				ifFalse: [anException].
 	infoException logStackToFile.
-	self class startMcpServer ifTrue:
-		[ self startMcpServerWith: anException context: aGtRrWorkerContext ].
-	aGtRrWorkerContext worker 
-		taskFailed: aGtRrWorkerContext taskContext
-		with: infoException.
-	aGtRrWorkerContext signalTaskCompletion.
+	self class startMcpServer
+		ifTrue: [self startMcpServerWith: anException context: aGtRrWorkerContext].
+	aGtRrWorkerContext reportTaskFailed: infoException
 ]
 
 { #category : #accessing }
