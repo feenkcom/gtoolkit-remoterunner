@@ -24,9 +24,9 @@ GtRemoteRunnerAnnouncement >> asDataForRemoteSerialize [
 { #category : #serialization }
 GtRemoteRunnerAnnouncement >> initializeFromSlotData: aDictionary [ 
 	self 
-		basicTimestamp: (aDictionary at: #timestamp);
-		basicProcessId: (aDictionary at: #processId);
-		basicProperties: (aDictionary at: #properties)
+		timestamp: (aDictionary at: #timestamp);
+		processId: (aDictionary at: #processId);
+		properties: (aDictionary at: #properties)
 ]
 
 { #category : #testing }
