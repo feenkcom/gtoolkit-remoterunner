@@ -316,6 +316,19 @@ GtRrWorkerManager >> evaluateDeferred: aBlock [
 						yourself) ]
 ]
 
+{ #category : #private }
+GtRrWorkerManager >> existingLogFileForIndex: aString [
+	"Answer the stdout / stderr log file of the worker with the supplied index if it exists, or nil.
+	Unlike #logFileForIndex: this creates nothing: #logPrefix creates a lock file and assigns the prefix the first time it is sent, before that no worker log was written, so there is nothing to find.
+	A failure without an index (a worker that couldn't be started) has no log.
+	Must be called outside sharedAccess: it checks the file system"
+
+	| logFile |
+	(aString isNil or: [ logPrefix isNil ]) ifTrue: [ ^ nil ].
+	logFile := self logFileForIndex: aString.
+	^ logFile exists ifTrue: [ logFile ] ifFalse: [ nil ]
+]
+
 { #category : #accessing }
 GtRrWorkerManager >> failureWindow [
 	"Answer the duration after which a worker failure is forgotten, 10 minutes unless set, see #failureWindow:"
@@ -337,6 +350,17 @@ GtRrWorkerManager >> failures [
 	"Answer the recent worker failures, associations of the exit time and the worker index"
 
 	^ failures
+]
+
+{ #category : #private }
+GtRrWorkerManager >> failuresCountedIn: aCollection restartsStopped: aBoolean window: aDuration at: aDateAndTime [
+	"Answer the failures of aCollection that count against the restart budget at aDateAndTime.
+	While the restarts are not stopped, only the failures within the failure window count: the failures are pruned only when a worker exits, see #checkFailuresAt:, whose test is used here.
+	Once the restarts are stopped the failures are frozen, they describe why, see #addFailure:, so they all count.
+	Must be called outside sharedAccess, on a copy of the failures"
+
+	aBoolean ifTrue: [ ^ aCollection ].
+	^ aCollection reject: [ :each | aDateAndTime - each key > aDuration ]
 ]
 
 { #category : #private }
@@ -381,6 +405,38 @@ GtRrWorkerManager >> gtCommandLineFor: aView [
 ]
 
 { #category : #ui }
+GtRrWorkerManager >> gtFailuresFor: aView [
+	"Show the worker failures that count against the restart budget, copied within sharedAccess, see #failuresCountedIn:restartsStopped:window:at:. While the restarts are not stopped, older failures are not shown, so that the list matches the count of #restartsAttributes.
+	The items are pairs of a failure and its age, both computed with the same time per refresh, so that equal exit times show equal ages. The age is rounded to the second, and is never negative.
+	A failure sends the log file of its worker if it already exists, see #existingLogFileForIndex:, otherwise the failure itself.
+	The view updates on every runner announcement, see #gtRestartsFor:"
+
+	<gtView>
+	^ aView columnedList
+		title: 'Failures';
+		priority: 16;
+		items: [ | stopped failuresCopy window now |
+			self
+				criticalIfRunner: [ stopped := restartsStopped.
+					failuresCopy := failures copy.
+					window := self failureWindow ].
+			now := DateAndTime now.
+			(self
+				failuresCountedIn: failuresCopy
+				restartsStopped: stopped
+				window: window
+				at: now)
+				collect: [ :each | each -> ((now - each key max: Duration zero) roundTo: 1 second) ] ];
+		column: 'Exit time' text: [ :each | each key key ];
+		column: #Age text: [ :each | each value humanReadablePrintString ];
+		column: 'Worker index' text: [ :each | each key value ifNil: [ '-' ] ];
+		send: [ :each | (self existingLogFileForIndex: each key value) ifNil: [ each key ] ];
+		updateWhen: GtRemoteRunnerAnnouncement
+			in: [ remoteRunner ifNotNil: [ :aRemoteRunner | aRemoteRunner announcer ] ];
+		actionUpdateButton
+]
+
+{ #category : #ui }
 GtRrWorkerManager >> gtProcessesFor: aView [
 	<gtView>
 
@@ -389,6 +445,28 @@ GtRrWorkerManager >> gtProcessesFor: aView [
 		priority: 20;
 		items: [ processes ];
 		actionUpdateButton.
+]
+
+{ #category : #ui }
+GtRrWorkerManager >> gtRestartsFor: aView [
+	"Show the worker restart budget, see #restartsAttributes.
+	The view updates on every runner announcement, as the runner summary does: a failed start announces only a status message, and the restarts stopped and resumed announcements are not worker announcements. A manager without a runner has no announcer, the view then updates through its update button only.
+	The retry button is always shown: a Phlow button action has no enabled state and the toolbar isn't rebuilt when the items update. It informs what it did, see #retryWorkerStartupFromView"
+
+	<gtView>
+	^ aView columnedList
+		title: 'Restarts';
+		priority: 15;
+		items: [ self restartsAttributes ];
+		column: #Attribute text: [ :item | item first ];
+		column: #Value text: [ :item | item second ];
+		send: [ :item | item third ];
+		updateWhen: GtRemoteRunnerAnnouncement
+			in: [ remoteRunner ifNotNil: [ :aRemoteRunner | aRemoteRunner announcer ] ];
+		actionButtonIcon: BrGlamorousVectorIcons play
+			tooltip: 'Retry worker startup'
+			action: [ self inform: self retryWorkerStartupFromView ];
+		actionUpdateButton
 ]
 
 { #category : #ui }
@@ -910,6 +988,67 @@ GtRrWorkerManager >> reserveWorkerIndices: anInteger in: aReservation [
 	reservations add: aReservation
 ]
 
+{ #category : #ui }
+GtRrWorkerManager >> restartsAttributes [
+	"Answer the worker restart budget of the receiver as { label. display value. object to send } triples.
+	The state is copied once within sharedAccess, the rows are built from the copy outside it. The failure limit is computed and the indices are sorted outside too: the pool size may query the operating system.
+	The failures are those that count against the budget now, see #failuresCountedIn:restartsStopped:window:at:.
+	The last failed worker sends its log file only if it already exists, see #existingLogFileForIndex:, otherwise the failures"
+
+	| stopped automatic failuresCopy window tasked stoppedIndices starting pending lastIndex limit counted |
+	self
+		criticalIfRunner: [ stopped := restartsStopped.
+			automatic := autoRestart.
+			failuresCopy := failures copy.
+			window := self failureWindow.
+			tasked := taskedWorkerIndices asArray.
+			stoppedIndices := stoppedWorkerIndices asArray.
+			starting := self startingCount.
+			pending := pendingStarts.
+			lastIndex := self lastFailedWorkerIndex ].
+	limit := self maxFailures.
+	tasked := self sortedIndices: tasked.
+	stoppedIndices := self sortedIndices: stoppedIndices.
+	counted := self
+			failuresCountedIn: failuresCopy
+			restartsStopped: stopped
+			window: window
+			at: DateAndTime now.
+	^ {{'Restarts stopped'.
+			stopped.
+			self}.
+		{'Auto restart'.
+			automatic.
+			self}.
+		{'Failures'.
+			'{1} / {2} within {3}'
+				format: {counted size.
+						limit.
+						window humanReadablePrintString}.
+			counted}.
+		{'Max failures'.
+			limit.
+			self}.
+		{'Failure window'.
+			window humanReadablePrintString.
+			window}.
+		{'Tasked workers'.
+			(', ' join: tasked) ifEmpty: [ '-' ].
+			tasked}.
+		{'Stopped workers'.
+			(', ' join: stoppedIndices) ifEmpty: [ '-' ].
+			stoppedIndices}.
+		{'Starting'.
+			starting.
+			self}.
+		{'Pending starts'.
+			pending.
+			self}.
+		{'Last failed worker'.
+			lastIndex ifNil: [ '-' ].
+			(self existingLogFileForIndex: lastIndex) ifNil: [ failuresCopy ]}}
+]
+
 { #category : #testing }
 GtRrWorkerManager >> restartsStopped [
 
@@ -943,6 +1082,19 @@ GtRrWorkerManager >> retryWorkerStartup [
 					self deferAnnouncement: GtRrWorkerRestartsResumedAnnouncement new.
 					self wakeWatchdog ] ].
 	self announcePending
+]
+
+{ #category : #ui }
+GtRrWorkerManager >> retryWorkerStartupFromView [
+	"Retry the worker startup for the retry button of #gtRestartsFor:, and answer a description of what happened.
+	Like #retryWorkerStartup, do nothing unless there is a runner, the receiver is running and its restarts are stopped.
+	These checks are made outside sharedAccess, #retryWorkerStartup makes them again within it: after a concurrent change the answer may say that the startup was retried when it wasn't. Only the message is affected, this is accepted"
+
+	remoteRunner ifNil: [ ^ 'No remote runner' ].
+	self isRunning ifFalse: [ ^ 'The worker manager is not running' ].
+	self restartsStopped ifFalse: [ ^ 'Worker restarts are not stopped' ].
+	self retryWorkerStartup.
+	^ 'Worker startup retried'
 ]
 
 { #category : #private }
@@ -1000,6 +1152,14 @@ GtRrWorkerManager >> signalWatchdog [
 	"Signal the watchdog to check immediately"
 
 	watchdogSemaphore signal.
+]
+
+{ #category : #private }
+GtRrWorkerManager >> sortedIndices: aCollection [
+	"Answer the supplied worker indices sorted by length, then alphabetically, so that numeric indices are in numeric order"
+
+	^ aCollection asArray
+		sort: [ :a :b | a size < b size or: [ a size = b size and: [ a <= b ] ] ]
 ]
 
 { #category : #'start-stop' }
@@ -1115,10 +1275,34 @@ GtRrWorkerManager >> stoppedWorkerIndices [
 
 { #category : #ui }
 GtRrWorkerManager >> summaryAttributes [
+	"Answer the summary rows of the receiver.
+	The restart state is copied within sharedAccess, the failure limit is computed outside it, see #restartsAttributes for the details"
 
+	| stopped failuresCopy window counted |
+	self
+		criticalIfRunner: [ stopped := restartsStopped.
+			failuresCopy := failures copy.
+			window := self failureWindow ].
+	counted := self
+			failuresCountedIn: failuresCopy
+			restartsStopped: stopped
+			window: window
+			at: DateAndTime now.
 	^ OrderedCollection new
-		add: { #Running. self isRunning. self. };
-		add: { #ProcessCount. self processCount. processes. };
+		add: {#Running.
+				self isRunning.
+				self};
+		add: {#ProcessCount.
+				self processCount.
+				processes};
+		add: {'Restarts stopped'.
+				stopped.
+				self};
+		add: {'Failures'.
+				'{1} / {2}'
+					format: {counted size.
+							self maxFailures}.
+				counted};
 		yourself
 ]
 

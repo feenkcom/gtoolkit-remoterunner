@@ -1472,23 +1472,54 @@ GtRemoteRunner >> submitSerializedJob: aGtRrJobString [
 
 { #category : #ui }
 GtRemoteRunner >> summaryAttributes [
-	"Answer a collection of key/value attributes that can simply be listed as a summary of the receiver"
+	"Answer a collection of key/value attributes that can simply be listed as a summary of the receiver.
+	Worker restarts stopped takes no lock: the manager answers a boolean it reads without sharedAccess"
 
-	^ Array streamContents: [ :stream |
-		stream
-			nextPut: { #State. runnerStats state. self. };
-			nextPut: { 'Total Job Count'. runnerStats totalJobCount. self. };
-			nextPut: { 'Total Task Count'. runnerStats totalTaskCount. self. };
-			nextPut: {'Task Queue Size'. runnerStats taskQueueSize. taskQueue. };
-			nextPut: {'Registered Workers'. runnerStats registeredWorkerCount. registeredWorkers. };
-			nextPut: {'Available Workers'. runnerStats availableWorkerCount. availableWorkers. };
-			nextPut: {'Currently Executing Jobs'. runnerStats currentlyExecutingJobCount. currentlyExecutingJobs. };
-			nextPut: {'Currently Executing Tasks'. runnerStats currentlyExecutingTaskCount. currentlyExecutingTasks. };
-			nextPut: { 'Default Worker Timeout'. runnerStats defaultWorkerTimeout. self. };
-			nextPut: { 'Default Task Timeout'. runnerStats defaultTaskTimeout. self. };
-			nextPut: { #Port. port. server. };
-			nextPut: { #Logging. log isNotNil. log. };
-			nextPut: { 'Shared Access Waiting'. runnerStats sharedAccessWaiting. sharedAccess. } ]
+	^ Array
+		streamContents: [ :stream | 
+			stream
+				nextPut: {#State.
+						runnerStats state.
+						self};
+				nextPut: {'Total Job Count'.
+						runnerStats totalJobCount.
+						self};
+				nextPut: {'Total Task Count'.
+						runnerStats totalTaskCount.
+						self};
+				nextPut: {'Task Queue Size'.
+						runnerStats taskQueueSize.
+						taskQueue};
+				nextPut: {'Registered Workers'.
+						runnerStats registeredWorkerCount.
+						registeredWorkers};
+				nextPut: {'Available Workers'.
+						runnerStats availableWorkerCount.
+						availableWorkers};
+				nextPut: {'Currently Executing Jobs'.
+						runnerStats currentlyExecutingJobCount.
+						currentlyExecutingJobs};
+				nextPut: {'Currently Executing Tasks'.
+						runnerStats currentlyExecutingTaskCount.
+						currentlyExecutingTasks};
+				nextPut: {'Default Worker Timeout'.
+						runnerStats defaultWorkerTimeout.
+						self};
+				nextPut: {'Default Task Timeout'.
+						runnerStats defaultTaskTimeout.
+						self};
+				nextPut: {#Port.
+						port.
+						server};
+				nextPut: {#Logging.
+						log isNotNil.
+						log};
+				nextPut: {'Shared Access Waiting'.
+						runnerStats sharedAccessWaiting.
+						sharedAccess};
+				nextPut: {'Worker restarts stopped'.
+						self workerRestartsStopped.
+						managerStartupAndShutdown} ]
 ]
 
 { #category : #printing }

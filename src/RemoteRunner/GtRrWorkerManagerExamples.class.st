@@ -23,6 +23,13 @@ GtRrWorkerManagerExamples class >> busyTaskRelease: aSemaphore [
 	busyTaskRelease := aSemaphore
 ]
 
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> attribute: aString in: aCollection [
+	"Answer the { label. value. object to send } row of the supplied attributes whose label is aString, a label may be a String or a Symbol"
+
+	^ aCollection detect: [ :each | each first asString = aString ]
+]
+
 { #category : #examples }
 GtRrWorkerManagerExamples >> cleanupErrorIsReportedOutsideSharedAccess [
 	"A worker process that can't be terminated (e.g. its handle went stale) when the watchdog cleans up doesn't suspend the watchdog nor leave sharedAccess owned: the error is reported as a GtRrWorkerManagerCleanupErrorSignal, outside sharedAccess.
@@ -165,6 +172,67 @@ GtRrWorkerManagerExamples >> deferredAnnouncementErrorKeepsTheOthers [
 ]
 
 { #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> deny: aBlock becomesTrueWithin: aDuration description: aString [
+	"Check aBlock every 10 milliseconds until aDuration has passed, fail with aString as soon as it answers true. It is checked once more after the last wait.
+	Used to check that nothing more happens: it can only show that nothing happened within aDuration"
+
+	| deadline |
+	deadline := DateAndTime now + aDuration.
+	[ self deny: aBlock value description: aString.
+	DateAndTime now > deadline ] whileFalse: [ 10 milliSeconds wait ]
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> ensureLockFileOf: aWorkerManager isDeletedAfter: aBlock [
+	"Evaluate aBlock and answer its value.
+	If aBlock made aWorkerManager assign its log prefix (e.g. the restarts stopped announcement resolves the log file of the last failed worker), delete the lock file that #logPrefix created for it, so that the example leaves no file behind.
+	The path is built as #logPrefix builds it: the lock file must exist, otherwise the two no longer match and nothing would be deleted"
+
+	| prefixBefore |
+	prefixBefore := aWorkerManager instVarNamed: #logPrefix.
+	^ aBlock
+		ensure: [ prefixBefore
+				ifNil: [ (aWorkerManager instVarNamed: #logPrefix)
+						ifNotNil: [ :aPrefix | 
+							| lockFile |
+							lockFile := ('workerLogs/' , aPrefix , '.lock') asFileReference.
+							self
+								assert: lockFile exists
+								description: 'The lock file path of #ensureLockFileOf:isDeletedAfter: no longer matches GtRrWorkerManager>>#logPrefix: '
+										, lockFile fullName.
+							lockFile delete ] ] ]
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> exit: aCount workersOf: aRunner tasked: aBoolean spawns: spawns replaced: replaced [
+	"Let aCount workers of the started runner aRunner, whose pool has 1 worker, exit one after the other, each after being assigned a task if aBoolean.
+	Wait for each worker to be recorded, make its process exit, then wait for the watchdog pass that notes the exit, i.e. until it announced the worker replaced, by a new worker or by nil once the restarts are stopped.
+	spawns and replaced are recorded by the caller, see #runnerWithExampleProcessesRecordingIn:"
+
+	| workerManager |
+	workerManager := aRunner managerStartupAndShutdown workerManager.
+	1
+		to: aCount
+		do: [ :exit | 
+			| process |
+			self
+				waitFor: [ aRunner critical: [ workerManager processes size = 1 ] ]
+				description: 'The watchdog did not start worker ' , exit printString.
+			process := aRunner critical: [ workerManager processes first ].
+			self assert: spawns size equals: exit.
+			self assert: spawns last second identicalTo: process.
+			aBoolean
+				ifTrue: [ aRunner
+						critical: [ aRunner
+								noteWorkerAssignedTask: (self connectionWithWorkerIndex: spawns last first) ] ].
+			process isRunning: false.
+			self
+				waitFor: [ replaced size = exit ]
+				description: 'The watchdog did not note the exit of worker ' , exit printString.
+			self assert: replaced last oldProcess identicalTo: process ]
+]
+
+{ #category : #'private - helpers' }
 GtRrWorkerManagerExamples >> exitedProcesses: anInteger [
 
 	^ (1 to: anInteger) collect: [ :each |
@@ -220,6 +288,75 @@ GtRrWorkerManagerExamples >> failedStartsAreFailures [
 		equals: 3 ]
 		ensure: [ logger stop.
 			runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> failuresAtTheWindowBoundary [
+	"While the restarts are not stopped, a failure exactly one failure window old still counts, one a millisecond older doesn't: the test of #checkFailuresAt:.
+	Once the restarts are stopped all failures count.
+	The times are fixed, no runner is needed"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager now window atBoundary older failures |
+	workerManager := GtRrWorkerManager new.
+	now := DateAndTime
+			year: 2026
+			month: 11
+			day: 30
+			hour: 12
+			minute: 0
+			second: 0.
+	window := 10 minutes.
+	atBoundary := now - window -> '1'.
+	older := now - window - (Duration milliSeconds: 1) -> '2'.
+	failures := {atBoundary.
+			older}.
+	self
+		assert: (workerManager
+				failuresCountedIn: failures
+				restartsStopped: false
+				window: window
+				at: now) asArray
+		equals: {atBoundary}.
+	self
+		assert: (workerManager
+				failuresCountedIn: failures
+				restartsStopped: true
+				window: window
+				at: now) asArray
+		equals: failures.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> failuresOutsideTheWindowAreNotCounted [
+	"While the restarts are not stopped, only the failures within the failure window count against the restart budget.
+	The manager prunes older failures only when a worker exits: noted last, the old failure is pruned relative to its own exit time, so both are kept, but only the recent one is counted and shown"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager now attributes failuresRow |
+	workerManager := self workerManagerWithPoolSize: 2.
+	now := DateAndTime now.
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now.
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now - 1 hour.
+	self assert: workerManager failures size equals: 2.
+	self deny: workerManager restartsStopped.
+	attributes := workerManager restartsAttributes.
+	failuresRow := self attribute: 'Failures' in: attributes.
+	self assert: failuresRow second equals: '1 / 3 within 10 minutes'.
+	self assert: (failuresRow third collect: #key) asArray equals: {now}.
+	self
+		assert: (self attribute: 'Failures' in: workerManager summaryAttributes) second
+		equals: '1 / 3'.
 	^ workerManager
 ]
 
@@ -564,6 +701,38 @@ GtRrWorkerManagerExamples >> passWaitingDuringShutdownStartsNothing [
 	self assert: spawns isEmpty.
 	self assert: workerManager processes isEmpty ] ensure: [ runner stop ].
 	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> pluggableManagerRestartsStoppedInRunnerSummary [
+	"A runner whose pluggable manager has a worker manager shows in its summary that the worker restarts of that worker manager are stopped.
+	The exited processes were never recorded, so no log prefix should be assigned; the lock file is deleted if one is"
+
+	<gtExample>
+	<return: #GtRemoteRunner>
+	| workerManager runner |
+	workerManager := GtRrWorkerManager new
+			poolSize: 1;
+			yourself.
+	runner := GtRemoteRunner new
+			managerStartupAndShutdown: (GtRrPluggableManager new
+					workerManager: workerManager;
+					yourself);
+			yourself.
+	self assert: workerManager remoteRunner identicalTo: runner.
+	self
+		deny: (self attribute: 'Worker restarts stopped' in: runner summaryAttributes) second.
+	self
+		ensureLockFileOf: workerManager
+		isDeletedAfter: [ self
+				note: 3
+				exitsOf: workerManager
+				at: DateAndTime now ].
+	self assert: workerManager restartsStopped.
+	self assert: runner workerRestartsStopped.
+	self
+		assert: (self attribute: 'Worker restarts stopped' in: runner summaryAttributes) second.
+	^ runner
 ]
 
 { #category : #examples }
@@ -987,6 +1156,94 @@ GtRrWorkerManagerExamples >> restartsAreNotStoppedWithoutAutoRestart [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> restartsAttributesAfterRestartsStopped [
+	"The restart attributes show that the restarts are stopped and the failures that stopped them.
+	The exited processes of the fixture were never recorded, so the failures have no worker index and there is no last failed worker"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager attributes failuresRow summary |
+	workerManager := self failuresStopRestarts.
+	attributes := workerManager restartsAttributes.
+	self assert: (self attribute: 'Restarts stopped' in: attributes) second.
+	self assert: (self attribute: 'Auto restart' in: attributes) second.
+	failuresRow := self attribute: 'Failures' in: attributes.
+	self assert: failuresRow second equals: '3 / 3 within 10 minutes'.
+	self assert: failuresRow third size equals: 3.
+	self deny: failuresRow third == workerManager failures.
+	self assert: (self attribute: 'Max failures' in: attributes) second equals: 3.
+	self
+		assert: (self attribute: 'Last failed worker' in: attributes) second
+		equals: '-'.
+	self
+		assert: (self attribute: 'Tasked workers' in: attributes) second
+		equals: '-'.
+	self assert: (self attribute: 'Starting' in: attributes) second equals: 0.
+	summary := workerManager summaryAttributes.
+	self assert: (self attribute: 'Restarts stopped' in: summary) second.
+	self assert: (self attribute: 'Failures' in: summary) second equals: '3 / 3'.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> restartsAttributesOfANewManager [
+	"A worker manager that was never started, nor given a runner, has no failures and its restarts are not stopped; retrying does nothing without a runner.
+	Its pool size is set, the default depends on the machine, see #maxFailures.
+	The runner summary shows that the worker restarts are not stopped for every kind of manager, also without a worker manager"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager attributes summary runners |
+	workerManager := GtRrWorkerManager new
+			poolSize: 1;
+			yourself.
+	attributes := workerManager restartsAttributes.
+	self deny: (self attribute: 'Restarts stopped' in: attributes) second.
+	self
+		assert: (self attribute: 'Failures' in: attributes) second
+		equals: '0 / 3 within 10 minutes'.
+	self
+		assert: (self attribute: 'Failure window' in: attributes) second
+		equals: '10 minutes'.
+	self
+		assert: (self attribute: 'Failure window' in: attributes) third
+		equals: 10 minutes.
+	self
+		assert: (self attribute: 'Stopped workers' in: attributes) second
+		equals: '-'.
+	self assert: (self attribute: 'Pending starts' in: attributes) second equals: 0.
+	self
+		assert: (self attribute: 'Last failed worker' in: attributes) second
+		equals: '-'.
+	summary := workerManager summaryAttributes.
+	self deny: (self attribute: 'Restarts stopped' in: summary) second.
+	self assert: (self attribute: 'Failures' in: summary) second equals: '0 / 3'.
+	self
+		assert: workerManager retryWorkerStartupFromView
+		equals: 'No remote runner'.
+	runners := {GtRemoteRunner new.
+			GtRemoteRunner new
+				managerStartupAndShutdown: GtRrManualManagerStartupAndShutdown new;
+				yourself.
+			self runnerWithoutWorkers.
+			GtRemoteRunner new
+				managerStartupAndShutdown: GtRrPluggableManager new;
+				yourself.
+			GtRemoteRunner new
+				managerStartupAndShutdown: (GtRrPluggableManager new
+						workerManager: (GtRrWorkerManager new
+								poolSize: 1;
+								yourself);
+						yourself);
+				yourself}.
+	runners
+		do: [ :each | 
+			self
+				deny: (self attribute: 'Worker restarts stopped' in: each summaryAttributes) second ].
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
 	"Start a real worker process that cannot start (its worker class does not exist), each exits during startup.
 	The watchdog restarts it until too many failed, then stops the restarts and cancels the waiting job.
@@ -1080,6 +1337,52 @@ GtRrWorkerManagerExamples >> restartsStoppedCancelJobs [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> retryClearsRestartsAttributes [
+	"Retrying the worker startup, as the retry button of the restarts view does, clears the stop and the failures shown by the restart attributes.
+	The button retries only while the worker manager is running and its restarts are stopped, it describes what it did.
+	The attributes of the stopped worker manager can still be shown"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| runner workerManager attributes |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	self
+		assert: workerManager retryWorkerStartupFromView
+		equals: 'The worker manager is not running'.
+	[ runner start.
+	self
+		assert: workerManager retryWorkerStartupFromView
+		equals: 'Worker restarts are not stopped'.
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
+	self
+		assert: (self attribute: 'Restarts stopped' in: workerManager restartsAttributes) second.
+	self
+		assert: workerManager retryWorkerStartupFromView
+		equals: 'Worker startup retried'.
+	attributes := workerManager restartsAttributes.
+	self deny: (self attribute: 'Restarts stopped' in: attributes) second.
+	self
+		assert: (self attribute: 'Failures' in: attributes) second
+		equals: '0 / 3 within 10 minutes'.
+	self
+		deny: (self attribute: 'Worker restarts stopped' in: runner summaryAttributes) second ]
+		ensure: [ runner stop ].
+	attributes := workerManager restartsAttributes.
+	self deny: (self attribute: 'Restarts stopped' in: attributes) second.
+	self
+		assert: (self attribute: 'Failures' in: workerManager summaryAttributes) second
+		equals: '0 / 3'.
+	self
+		assert: workerManager retryWorkerStartupFromView
+		equals: 'The worker manager is not running'.
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	"Retrying forgets the worker processes that already exited, the watchdog doesn't count them as new failures"
 
@@ -1103,6 +1406,52 @@ GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	^ workerManager
 ]
 
+{ #category : #examples }
+GtRrWorkerManagerExamples >> runnerSummaryAfterRestartsStopped [
+	"The runner summary shows that the worker restarts are stopped.
+	The restart attributes of its worker manager show the last failed worker and the tasked workers, in numeric order. No worker log was written, so the last failed worker sends the failures.
+	The restarts stopped announcement resolves the log file of the last failed worker, which assigns the log prefix of the worker manager: its lock file is deleted afterwards"
+
+	<gtExample>
+	<return: #GtRemoteRunner>
+	| runner workerManager exited tasked attributes lastRow |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	exited := self exitedProcesses: 3.
+	tasked := self exitedProcesses: 2.
+	self
+		ensureLockFileOf: workerManager
+		isDeletedAfter: [ runner
+				critical: [ exited
+						with: #('2' '10' '9')
+						do: [ :aProcess :anIndex | workerManager recordProcess: aProcess index: anIndex ].
+					tasked
+						with: #('12' '3')
+						do: [ :aProcess :anIndex | 
+							| connection |
+							workerManager recordProcess: aProcess index: anIndex.
+							connection := self connectionWithWorkerIndex: anIndex.
+							runner managerStartupAndShutdown registerWorker: connection.
+							runner noteWorkerAssignedTask: connection ].
+					workerManager noteExitedProcesses: exited at: DateAndTime now ].
+			workerManager announcePending ].
+	self assert: runner workerRestartsStopped.
+	self
+		assert: (self attribute: 'Worker restarts stopped' in: runner summaryAttributes) second.
+	attributes := workerManager restartsAttributes.
+	self assert: (self attribute: 'Restarts stopped' in: attributes) second.
+	self
+		assert: (self attribute: 'Failures' in: attributes) second
+		equals: '3 / 3 within 10 minutes'.
+	self
+		assert: (self attribute: 'Tasked workers' in: attributes) second
+		equals: '3, 12'.
+	lastRow := self attribute: 'Last failed worker' in: attributes.
+	self assert: lastRow second equals: '9'.
+	self assert: (lastRow third collect: #value) asArray equals: #('2' '10' '9').
+	^ runner
+]
+
 { #category : #'private - helpers' }
 GtRrWorkerManagerExamples >> runnerWithExampleProcessesRecordingIn: spawns [
 	"Answer a runner without workers whose worker manager creates running example processes instead of spawning worker images.
@@ -1123,6 +1472,20 @@ GtRrWorkerManagerExamples >> runnerWithExampleProcessesRecordingIn: spawns [
 						runner sharedAccess isOwnerProcess.
 						Processor activeProcess}.
 			process ].
+	^ runner
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> runnerWithOneWatchedWorkerRecordingIn: spawns [
+	"Answer a runner with example processes (see #runnerWithExampleProcessesRecordingIn:) and a pool of 1 worker.
+	Its watchdog passes every 50 milliseconds, so that a worker exit is seen quickly, and its restarts stop after 2 failures"
+
+	| runner |
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 1.
+	runner managerStartupAndShutdown workerManager
+		watchdogPeriod: 50 milliSeconds;
+		maxFailures: 2.
 	^ runner
 ]
 
@@ -1620,6 +1983,55 @@ GtRrWorkerManagerExamples >> taskedWorkerExitIsNotAFailure [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> taskedWorkerExitsAreReplacedByTheWatchdog [
+	"A worker that exits after being assigned a task is not a failure: the watchdog replaces it on its next pass, however often this happens.
+	Five workers of a pool of 1 exit in turn after being assigned a task, more than the failure limit of 2. Each is replaced by the next worker started, no failure is noted and the restarts are not stopped.
+	The watchdog of the run starts all the workers, outside sharedAccess. The last replacement is recorded before its replaced announcement is made, so it is known once the fifth exit is announced"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns replaced runner workerManager watchdog |
+	spawns := OrderedCollection new.
+	replaced := OrderedCollection new.
+	runner := self runnerWithOneWatchedWorkerRecordingIn: spawns.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	runner
+		when: GtRrWorkerReplacedAnnouncement
+		do: [ :each | replaced add: each ]
+		for: self.
+	[ runner start.
+	watchdog := workerManager instVarNamed: #watchDog.
+	self
+		exit: 5
+		workersOf: runner
+		tasked: true
+		spawns: spawns
+		replaced: replaced.
+	self assert: spawns size equals: 6.
+	self
+		assert: (runner critical: [ workerManager processes asArray ])
+		equals: {spawns last second}.
+	self assert: workerManager failures isEmpty.
+	self deny: workerManager restartsStopped.
+	self assert: workerManager canStartWorkers.
+	self assert: replaced size equals: 5.
+	replaced
+		withIndexDo: [ :each :index | 
+			self assert: each oldProcess identicalTo: (spawns at: index) second.
+			self assert: each newProcess identicalTo: (spawns at: index + 1) second ].
+	self assert: spawns last second isRunning.
+	self
+		assert: (spawns noneSatisfy: [ :each | each third ])
+		description: 'A worker was started within sharedAccess'.
+	self
+		assert: (spawns allSatisfy: [ :each | each fourth == watchdog ])
+		description: 'A worker was not started by the watchdog of the run' ]
+		ensure: [ runner stop ].
+	self assert: (spawns noneSatisfy: [ :each | each second isRunning ]).
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> taskedWorkersAreReplacedAfterRestartsStopped [
 	"Once the restarts are stopped, a worker that was assigned a task is still replaced when it exits, like a worker the runner stopped on purpose.
 	Its worker index is forgotten with its process"
@@ -1709,6 +2121,61 @@ GtRrWorkerManagerExamples >> unknownWorkerIndexRecordsNothing [
 		critical: [ self assert: workerManager taskedWorkerIndices isEmpty.
 			self assert: workerManager stoppedWorkerIndices isEmpty.
 			self deny: (workerManager isReplacedOnExit: process) ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> untaskedWorkerExitsStopRestartsByTheWatchdog [
+	"Unlike in #taskedWorkerExitsAreReplacedByTheWatchdog, the workers exit on their own before being assigned a task, so each exit is a failure.
+	The first exit is replaced. The second reaches the failure limit of 2: the watchdog stops the restarts, announces the worker replaced by nil, and starts no further worker.
+	No further worker is checked for five watchdog periods: each pass would start the missing worker if the restarts weren't stopped.
+	The restarts stopped announcement resolves the log file of the last failed worker, which creates a lock file, see #ensureLockFileOf:isDeletedAfter:"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns replaced stopped runner workerManager watchdog |
+	spawns := OrderedCollection new.
+	replaced := OrderedCollection new.
+	stopped := OrderedCollection new.
+	runner := self runnerWithOneWatchedWorkerRecordingIn: spawns.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	runner
+		when: GtRrWorkerReplacedAnnouncement
+		do: [ :each | replaced add: each ]
+		for: self.
+	runner
+		when: GtRrWorkerRestartsStoppedAnnouncement
+		do: [ :each | stopped add: each ]
+		for: self.
+	self
+		ensureLockFileOf: workerManager
+		isDeletedAfter: [ [ runner start.
+			watchdog := workerManager instVarNamed: #watchDog.
+			self
+				exit: 2
+				workersOf: runner
+				tasked: false
+				spawns: spawns
+				replaced: replaced.
+			self assert: workerManager restartsStopped.
+			self deny: workerManager canStartWorkers.
+			self assert: stopped size equals: 1.
+			self
+				assert: (workerManager failures collect: #value) asArray
+				equals: {spawns first first.
+						spawns second first}.
+			self assert: replaced first newProcess identicalTo: spawns second second.
+			self assert: replaced last newProcess isNil.
+			self
+				deny: [ spawns size > 2 ]
+				becomesTrueWithin: 250 milliSeconds
+				description: 'The watchdog started a worker after the restarts were stopped'.
+			self assert: (runner critical: [ workerManager processes isEmpty ]).
+			self
+				assert: (spawns allSatisfy: [ :each | each fourth == watchdog ])
+				description: 'A worker was not started by the watchdog of the run' ]
+				ensure: [ runner stop ] ].
+	self assert: (spawns noneSatisfy: [ :each | each second isRunning ]).
 	^ workerManager
 ]
 
