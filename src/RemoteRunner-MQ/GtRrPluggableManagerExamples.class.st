@@ -1,0 +1,128 @@
+"
+Examples of a {{gtClass:GtRrPluggableManager}} with a {{gtClass:GtRrWorkerManager}}: the pluggable manager passes the worker restart messages on to its worker manager, so the workers that the runner stops on purpose are not counted as failures.
+"
+Class {
+	#name : #GtRrPluggableManagerExamples,
+	#superclass : #Object,
+	#traits : 'TAssertable',
+	#classTraits : 'TAssertable classTrait',
+	#category : #'RemoteRunner-MQ'
+}
+
+{ #category : #private }
+GtRrPluggableManagerExamples >> exitedProcesses: anInteger [
+	^ (1 to: anInteger)
+		collect: [ :each | 
+			GtRrWorkerManagerExampleProcess new
+				id: each;
+				isRunning: false;
+				yourself ]
+]
+
+{ #category : #private }
+GtRrPluggableManagerExamples >> mqRunnerWith: aGtRrWorkerManager [
+	"Answer a GtRemoteRunnerMq whose pluggable manager has the supplied worker manager.
+	It talks to a GtRrExamplesMqServerRecorder instead of a broker, and is not started"
+
+	^ GtRemoteRunnerMq new
+		managerStartupAndShutdown: (GtRrPluggableManager new
+				workerManager: aGtRrWorkerManager;
+				yourself);
+		server: GtRrExamplesMqServerRecorder new;
+		yourself
+]
+
+{ #category : #examples }
+GtRrPluggableManagerExamples >> mqStoppedWorkerIsNotAFailure [
+	"Stopping an MQ worker tells the pluggable manager's worker manager that it was stopped on purpose (e.g. its job was terminated).
+	When its process exits it is replaced, not counted as a failure"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager runner process connection stoppedOnPurpose |
+	workerManager := self workerManager.
+	runner := self mqRunnerWith: workerManager.
+	self assert: workerManager remoteRunner identicalTo: runner.
+	process := (self exitedProcesses: 1) first.
+	runner critical: [ workerManager recordProcess: process index: '1' ].
+	connection := GtRrMqWorkerConnection new
+			remoteRunner: runner;
+			attributes: (GtStringContentDictionary new
+					at: #id put: 'example-worker-1';
+					at: #gtRrWorkerIndex put: '1';
+					yourself);
+			yourself.
+	[ connection stopWithReason: 'Example stop' ]
+		ensure: [ runner stopTimeoutManager ].
+	self
+		assert: runner server stoppedWorkerIds asArray
+		equals: #('example-worker-1').
+	stoppedOnPurpose := runner
+			critical: [ workerManager noteExitedProcesses: {process} at: DateAndTime now ].
+	self assert: stoppedOnPurpose asArray equals: {process}.
+	self assert: workerManager failures isEmpty.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrPluggableManagerExamples >> restartsReachTheWorkerManager [
+	"The runner's worker restart state and retry go through the pluggable manager to its worker manager.
+	Workers may connect from other machines, so the pluggable manager doesn't cancel jobs even when the restarts are stopped"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager runner |
+	workerManager := self workerManager.
+	runner := self mqRunnerWith: workerManager.
+	[ workerManager startLocalWorkers.
+	self assert: workerManager processes isEmpty.
+	self deny: runner workerRestartsStopped.
+	runner
+		critical: [ workerManager
+				noteExitedProcesses: (self exitedProcesses: 3)
+				at: DateAndTime now ].
+	self assert: workerManager restartsStopped.
+	self assert: runner workerRestartsStopped.
+	self
+		assert: (runner critical: [ runner managerStartupAndShutdown noWorkersExpectedReason ])
+				isNil.
+	runner retryWorkerStartup.
+	self deny: workerManager restartsStopped.
+	self deny: runner workerRestartsStopped.
+	self assert: workerManager failures isEmpty ]
+		ensure: [ workerManager shutdownLocalWorkers.
+			runner stopTimeoutManager ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrPluggableManagerExamples >> withoutWorkerManager [
+	"Without a worker manager the runner restarts no worker: there are no restarts to stop or retry, and stopping a worker needs no bookkeeping"
+
+	<gtExample>
+	<return: #GtRrPluggableManager>
+	| manager |
+	manager := GtRrPluggableManager new.
+	self deny: manager workerRestartsStopped.
+	manager retryWorkerStartup.
+	manager
+		workerStopped: (GtRrMqWorkerConnection new
+				attributes: (GtStringContentDictionary new
+						at: #gtRrWorkerIndex put: '1';
+						yourself);
+				yourself).
+	self assert: manager noWorkersExpectedReason isNil.
+	self deny: manager workerRestartsStopped.
+	^ manager
+]
+
+{ #category : #private }
+GtRrPluggableManagerExamples >> workerManager [
+	"Answer a worker manager with a pool of 0 workers: starting it starts the watchdog, but no worker process"
+
+	^ GtRrWorkerManager new
+		forLocalStompMq;
+		changesSync: false;
+		poolSize: 0;
+		yourself
+]

@@ -83,7 +83,10 @@ GtRrPluggableManager >> remoteRunner: aGtRemoteRunner [
 
 { #category : #'startup - shutdown' }
 GtRrPluggableManager >> retryWorkerStartup [
-	"Workers are not restarted by the receiver"
+	"Let the worker manager start workers again after it stopped the restarts.
+	Without a worker manager no worker is restarted by the receiver"
+
+	workerManager ifNotNil: [ workerManager retryWorkerStartup ]
 ]
 
 { #category : #accessing }
@@ -149,14 +152,17 @@ GtRrPluggableManager >> workerManager: anObject [
 
 { #category : #'api - worker' }
 GtRrPluggableManager >> workerRestartsStopped [
-	"The workers of a pluggable manager are not restarted by the runner"
+	"Answer whether the worker manager stopped restarting workers that keep failing.
+	Without a worker manager no worker is restarted by the runner"
 
-	^ false
+	^ workerManager ifNil: [ false ] ifNotNil: [ workerManager restartsStopped ]
 ]
 
 { #category : #'api - worker' }
 GtRrPluggableManager >> workerStopped: aWorkerConnection [
-	"The runner is stopping the supplied worker on purpose"
+	"The runner is stopping the supplied worker on purpose: its exit is not a failure"
+
+	workerManager ifNotNil: [ workerManager workerStopped: aWorkerConnection ]
 ]
 
 { #category : #accessing }
