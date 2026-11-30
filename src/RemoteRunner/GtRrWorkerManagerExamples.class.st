@@ -28,24 +28,30 @@ GtRrWorkerManagerExamples >> exitedProcesses: anInteger [
 { #category : #examples }
 GtRrWorkerManagerExamples >> failedStartsAreFailures [
 	"A worker whose process can't even be started is a failure, the error doesn't reach the watchdog.
-	An attempt to start several workers stops at the first failure, so that it is counted once"
+	A watchdog pass that should start several workers stops at the first failure, so that it is counted once"
 
 	<gtExample>
 	<return: #GtRrWorkerManager>
-	| workerManager |
-	workerManager := self workerManagerWithPoolSize: 2.
-	workerManager
-		remoteIpAddress: 0;
-		changesSync: false.
-	workerManager settings serverExecutable: FileLocator temp / 'GtRrNoSuchExecutable.exe'.
-	workerManager remoteRunner critical: [ workerManager addWorkers: 2 ].
-	self assert: workerManager failures size equals: 1.
-	workerManager remoteRunner critical: [ 
-		workerManager addWorkers: 2.
-		workerManager addWorkers: 2 ].
+	| runner workerManager |
+	runner := self runnerWithoutWorkers.
+	runner managerStartupAndShutdown poolSize: 2.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	workerManager settings
+		serverExecutable: FileLocator temp / 'GtRrNoSuchExecutable.exe'.
+	[ runner start.
+	self
+		waitFor: [ workerManager failures size = 1 ]
+		description: 'The first watchdog pass did not count one failure'.
+	workerManager signalWatchdog.
+	self
+		waitFor: [ workerManager failures size = 2 ]
+		description: 'The second watchdog pass did not count one failure'.
+	workerManager signalWatchdog.
+	self
+		waitFor: [ workerManager restartsStopped ]
+		description: 'The restarts were not stopped'.
 	self assert: workerManager processes isEmpty.
-	self assert: workerManager failures size equals: 3.
-	self assert: workerManager restartsStopped.
+	self assert: workerManager failures size equals: 3 ] ensure: [ runner stop ].
 	^ workerManager
 ]
 
@@ -222,12 +228,15 @@ GtRrWorkerManagerExamples >> noWorkersExpected [
 
 { #category : #'private - helpers' }
 GtRrWorkerManagerExamples >> note: anInteger exitsOf: aWorkerManager at: aDateAndTime [
-	"Let the supplied worker manager note anInteger worker processes that exited on their own"
+	"Let the supplied worker manager note anInteger worker processes that exited on their own, then make the announcements it decided"
 
-	^ aWorkerManager remoteRunner critical: [ 
-		aWorkerManager
-			noteExitedProcesses: (self exitedProcesses: anInteger)
-			at: aDateAndTime ]
+	| replaceable |
+	replaceable := aWorkerManager remoteRunner
+			critical: [ aWorkerManager
+					noteExitedProcesses: (self exitedProcesses: anInteger)
+					at: aDateAndTime ].
+	aWorkerManager announcePending.
+	^ replaceable
 ]
 
 { #category : #examples }
@@ -243,6 +252,132 @@ GtRrWorkerManagerExamples >> oldFailuresAreForgotten [
 	self note: 2 exitsOf: workerManager at: now + workerManager failureWindow + 1 minute.
 	self assert: workerManager failures size equals: 2.
 	self deny: workerManager restartsStopped.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> poolGrowthStartsWorkersOnTheNextPass [
+	"Growing the pool doesn't start workers in the caller: the watchdog starts the missing workers on its next pass, outside sharedAccess.
+	Stopping the runner terminates them"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns runner workerManager |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.
+	runner managerStartupAndShutdown poolSize: 2.
+	self
+		waitFor: [ workerManager processes size = 2 ]
+		description: 'The watchdog did not start the missing workers'.
+	self assert: spawns size equals: 2.
+	self
+		assert: (spawns noneSatisfy: [ :each | each third ])
+		description: 'A worker was started within sharedAccess'.
+	self
+		assert: (spawns noneSatisfy: [ :each | each fourth == Processor activeProcess ])
+		description: 'A worker was started by the caller instead of the watchdog'.
+	self assert: workerManager failures isEmpty ] ensure: [ runner stop ].
+	self assert: (spawns noneSatisfy: [ :each | each second isRunning ]).
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> poolGrowthThenShrinkBeforeThePass [
+	"Growing then shrinking the pool before the watchdog's next pass first cancels workers not started yet: the pass starts only what the final pool size needs"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns runner workerManager |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.	"The watchdog can't start its pass while the example owns sharedAccess"
+	runner
+		critical: [ runner managerStartupAndShutdown poolSize: 2.
+			runner managerStartupAndShutdown poolSize: 1.
+			self assert: workerManager processes isEmpty ].
+	self
+		waitFor: [ workerManager processes size = 1 ]
+		description: 'The watchdog did not start the missing worker'.
+	workerManager watchDogCheck.
+	self assert: workerManager processes size equals: 1.
+	self assert: spawns size equals: 1 ] ensure: [ runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> poolShrinkStopsIdleWorkersOnly [
+	"Shrinking the pool stops idle workers, on purpose: when their process exits it is neither a failure nor replaced.
+	In-image workers stand in for the local workers of the example processes"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns runner workerManager workers remainingIndex |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 2.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	workers := #().
+	[ runner start.
+	self
+		waitFor: [ workerManager processes size = 2 ]
+		description: 'The watchdog did not start the workers'.
+	workers := spawns
+			collect: [ :each | 
+				| worker |
+				worker := GtRrInImageWorker new
+						remoteRunner: runner;
+						yourself.
+				worker attributes at: #gtRrWorkerIndex put: each first.
+				worker start ].
+	self
+		waitFor: [ runner critical: [ runner availableWorkers size = 2 ] ]
+		description: 'The workers did not become idle'.
+	runner managerStartupAndShutdown poolSize: 1.
+	self assert: runner registeredWorkers size equals: 1.
+	remainingIndex := runner registeredWorkers anyOne attributes
+			at: #gtRrWorkerIndex.	"The process of the stopped worker exits"
+	(spawns detect: [ :each | each first ~= remainingIndex ]) second
+		isRunning: false.
+	workerManager watchDogCheck.
+	self
+		assert: workerManager processes asArray
+		equals: {(spawns detect: [ :each | each first = remainingIndex ]) second}.
+	self assert: spawns size equals: 2.
+	self assert: workerManager failures isEmpty ]
+		ensure: [ workers do: [ :each | each stop ].
+			runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> poolShrinkWhileWorkersAreBusyConverges [
+	"Shrinking the pool while all workers are busy stops none of them.
+	The pool converges later: a busy worker that exits isn't replaced, the pool already has enough workers"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns runner workerManager |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 2.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.
+	self
+		waitFor: [ workerManager processes size = 2 ]
+		description: 'The watchdog did not start the workers'.
+	runner
+		critical: [ spawns
+				do: [ :each | runner noteWorkerAssignedTask: (self connectionWithWorkerIndex: each first) ] ].
+	runner managerStartupAndShutdown poolSize: 1.
+	self assert: workerManager processes size equals: 2.
+	spawns first second isRunning: false.
+	workerManager watchDogCheck.
+	self assert: workerManager processes asArray equals: {spawns second second}.
+	self assert: spawns size equals: 2.
+	self assert: workerManager failures isEmpty ] ensure: [ runner stop ].
 	^ workerManager
 ]
 
@@ -397,33 +532,42 @@ GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
 { #category : #examples }
 GtRrWorkerManagerExamples >> restartsStoppedCancelJobs [
 	"When the worker restarts are stopped and no worker is left, a job is cancelled with the reason instead of waiting forever.
+	Its termination is announced outside sharedAccess.
 	Retrying the worker startup announces it, after that jobs wait for workers again"
 
 	<gtExample>
 	<return: #GtRemoteRunner>
-	| runner workerManager cancelledJob waitingJob resumed |
+	| runner workerManager cancelledJob waitingJob resumed terminatedWithinSharedAccess |
 	runner := self runnerWithoutWorkers.
 	workerManager := runner managerStartupAndShutdown workerManager.
 	resumed := OrderedCollection new.
+	terminatedWithinSharedAccess := OrderedCollection new.
 	runner
 		when: GtRrWorkerRestartsResumedAnnouncement
-		do: [ :each | resumed add: each ]
-		for: self.
+			do: [ :each | resumed add: each ]
+			for: self;
+		when: GtRrJobTerminatedAnnouncement
+			do: [ :each | terminatedWithinSharedAccess add: runner sharedAccess isOwnerProcess ]
+			for: self.
 	[ runner start.
-	self note: 3 exitsOf: workerManager at: DateAndTime now.
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
 	self assert: runner workerRestartsStopped.
 	cancelledJob := runner submitJob: self simpleJob.
 	self assert: cancelledJob state equals: #cancelled.
-	self assert: (cancelledJob errorDetails errorMessage
-		includesSubstring: 'No worker can run this job: worker restarts were stopped').
+	self
+		assert: (cancelledJob errorDetails errorMessage
+				includesSubstring: 'No worker can run this job: worker restarts were stopped').
+	self assert: terminatedWithinSharedAccess asArray equals: #(false).
 	runner retryWorkerStartup.
 	self deny: runner workerRestartsStopped.
 	self assert: workerManager failures isEmpty.
 	self assert: resumed size equals: 1.
 	waitingJob := runner submitJob: self simpleJob.
 	self assert: waitingJob state equals: #started.
-	self assert: waitingJob errorDetails isNil ]
-		ensure: [ runner stop ].
+	self assert: waitingJob errorDetails isNil ] ensure: [ runner stop ].
 	^ runner
 ]
 
@@ -449,6 +593,29 @@ GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	self deny: workerManager restartsStopped ]
 		ensure: [ runner stop ].
 	^ workerManager
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> runnerWithExampleProcessesRecordingIn: spawns [
+	"Answer a runner without workers whose worker manager creates running example processes instead of spawning worker images.
+	Each creation adds { worker index. process. sharedAccess owned. creating process } to spawns"
+
+	| runner |
+	runner := self runnerWithoutWorkers.
+	runner managerStartupAndShutdown workerManager
+		processFactory: [ :index | 
+			| process |
+			process := GtRrWorkerManagerExampleProcess new
+					id: index;
+					isRunning: true;
+					yourself.
+			spawns
+				add: {index.
+						process.
+						runner sharedAccess isOwnerProcess.
+						Processor activeProcess}.
+			process ].
+	^ runner
 ]
 
 { #category : #'private - helpers' }
@@ -489,6 +656,44 @@ GtRrWorkerManagerExamples >> runnerWithoutWorkers [
 		changesSync: false;
 		poolSize: 0.
 	^ runner
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> shutdownWhileStartingAWorkerLeavesNoProcess [
+	"Stopping the runner while the watchdog is starting a worker, outside sharedAccess, doesn't leave that worker running: the watchdog terminates it instead of recording it"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| runner workerManager spawning release created stopped |
+	spawning := Semaphore new.
+	release := Semaphore new.
+	stopped := false.
+	runner := self runnerWithoutWorkers.
+	runner managerStartupAndShutdown poolSize: 1.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	workerManager
+		processFactory: [ :index | 
+			spawning signal.
+			release wait.
+			created := GtRrWorkerManagerExampleProcess new
+					id: index;
+					isRunning: true;
+					yourself ].
+	[ runner start.
+	self
+		deny: (spawning waitTimeoutSeconds: 10)
+		description: 'The watchdog did not start a worker'.
+	runner stop.
+	stopped := true.
+	release signal.
+	self
+		waitFor: [ created notNil and: [ created isRunning not ] ]
+		description: 'The worker started during the shutdown was left running'.
+	self assert: workerManager processes isEmpty.
+	self deny: workerManager isRunning ]
+		ensure: [ release signal.
+			stopped ifFalse: [ runner stop ] ].
+	^ workerManager
 ]
 
 { #category : #'private - helpers' }
@@ -693,6 +898,18 @@ GtRrWorkerManagerExamples >> taskedWorkersAreReplacedAfterRestartsStopped [
 ]
 
 { #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> waitFor: aBlock description: aString [
+	"Wait up to 10 seconds for aBlock to answer true, fail with aString otherwise"
+
+	| deadline |
+	deadline := DateAndTime now + 10 seconds.
+	[ aBlock value ]
+		whileFalse: [ DateAndTime now > deadline
+				ifTrue: [ ^ self assert: false description: aString ].
+			50 milliSeconds wait ]
+]
+
+{ #category : #'private - helpers' }
 GtRrWorkerManagerExamples >> waitForManagerWatchdog: workerManager [ 
 	| count |
 
@@ -742,6 +959,47 @@ GtRrWorkerManagerExamples >> watchDogStopsRestarts [
 	self assert: stopped first runningWorkerCount equals: 1.
 	self assert: (stopped first failures collect: [ :each | each value ]) asArray equals: #('1' '2' '3') ]
 		ensure: [ runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> watchdogErrorReleasesSharedAccess [
+	"An error inside a watchdog pass, within sharedAccess, unwinds the pass: sharedAccess is released, the error is emitted as a signal, and the watchdog's next pass runs"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| runner workerManager logger acquired exited |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	logger := MemoryLogger new.
+	[ logger startFor: GtRrWorkerManagerWatchdogErrorSignal.
+	runner start.	"An object that doesn't understand #isRunning makes the next pass fail"
+	runner critical: [ workerManager processes add: Object new ].
+	workerManager signalWatchdog.
+	self
+		waitFor: [ logger recordings notEmpty ]
+		description: 'The watchdog pass did not fail'.
+	acquired := Semaphore new.
+	[ runner critical: [ acquired signal ] ] fork.
+	self
+		deny: (acquired waitTimeoutSeconds: 5)
+		description: 'The failed watchdog pass left sharedAccess owned'.
+	self assert: (logger recordings first exception isKindOf: MessageNotUnderstood).	"The next pass runs"
+	exited := (self exitedProcesses: 1) first.
+	runner
+		critical: [ workerManager processes
+				removeAll;
+				add: exited.
+			workerManager recordProcess: exited index: '1' ].
+	workerManager signalWatchdog.
+	self
+		waitFor: [ workerManager processes isEmpty ]
+		description: 'The watchdog did not carry on after the failed pass'.
+	self assert: workerManager failures size equals: 1 ]
+		ensure: [ logger stop.
+			runner
+				critical: [ workerManager processes removeAllSuchThat: [ :each | each class == Object ] ].
+			runner stop ].
 	^ workerManager
 ]
 

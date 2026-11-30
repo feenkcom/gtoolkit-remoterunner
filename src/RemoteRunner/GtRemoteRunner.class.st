@@ -1280,27 +1280,24 @@ GtRemoteRunner >> startAnnouncementsNotifier [
 { #category : #private }
 GtRemoteRunner >> startJob: aGtRrJob [
 	"Start the supplied job.
-	Must be called within sharedAccess"
-	| context |
+	Must be called within sharedAccess.
+	The caller cancels it if no worker can run it, outside sharedAccess, see #submitJob:"
 
+	| context |
 	runnerStats incrementJobCount.
-	context := GtRrJobContext new 
-		remoteRunner: self;
-		job: aGtRrJob.
-	currentlyExecutingJobs
-		at: aGtRrJob jobId
-		put: context.
+	context := GtRrJobContext new
+			remoteRunner: self;
+			job: aGtRrJob.
+	currentlyExecutingJobs at: aGtRrJob jobId put: context.
 	runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
 	jobStartupAndShutdown startupJob: context.
-	
+
 	self announceAndLog: (GtRrJobStartedAnnouncement job: aGtRrJob).
-	self announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
-		
-	self assignTasksToWorkers.
-	
-	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
-	self checkJobCompleted: context.
-	self terminateJobsOnNoWorkers.
+	self
+		announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
+
+	self assignTasksToWorkers.	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
+	self checkJobCompleted: context
 ]
 
 { #category : #'api - logger' }
@@ -1441,9 +1438,10 @@ GtRemoteRunner >> stopWorkerId: workerId reason: aString [
 { #category : #'api - jobs' }
 GtRemoteRunner >> submitJob: aGtRrJob [
 	"Add the supplied job to the queue.
-	Start execution as soon as possible"
+	Start execution as soon as possible, or cancel it if no worker can run it"
 
 	self critical: [ self startJob: aGtRrJob ].
+	self terminateJobsOnNoWorkers.
 	^ aGtRrJob
 ]
 
@@ -1639,43 +1637,52 @@ GtRemoteRunner >> terminateJob: aGtRrJob [
 { #category : #'api - jobs' }
 GtRemoteRunner >> terminateJobId: aJobId [
 	"Terminate the specified job.
-	If it has been started, it will be marked completed with errors."
+	If it has been started, it will be marked completed with errors.
+	Answer nil if the job isn't running (finished, or already terminated)"
+
 	<return: #GtRrJob>
 	| jobContext |
+	self
+		critical: [ jobContext := currentlyExecutingJobs
+					at: aJobId
+					ifPresent: [ :aJobContext | 
+						currentlyExecutingJobs removeKey: aJobId.
+						aJobContext ]
+					ifAbsent: [  ].
+			runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
+			self emptyQueuesFor: aJobId.
+			jobContext
+				ifNotNil: [ jobContext terminateJob.
+					jobStartupAndShutdown shutdownJob: jobContext ] ].
 
-	self critical:
-		[ jobContext := currentlyExecutingJobs 
-			at: aJobId 
-			ifPresent: [ :aJobContext | 
-				currentlyExecutingJobs removeKey: aJobId.
-				aJobContext ]
-			ifAbsent: [ ].
-		runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
-		self emptyQueuesFor: aJobId.
-		jobContext ifNotNil: 
-			[ jobContext terminateJob.
-			jobStartupAndShutdown shutdownJob: jobContext ] ].
-
+	jobContext ifNil: [ ^ nil ].
 	self announceAndLog: (GtRrJobTerminatedAnnouncement job: jobContext job).
 	^ jobContext job
-
 ]
 
 { #category : #private }
 GtRemoteRunner >> terminateJobsOnNoWorkers [
 	"Terminate the running jobs if no worker will be able to run them,
 	see GtRrManagerStartupAndShutdown>>noWorkersExpectedReason.
-	The jobs are selected and terminated within sharedAccess, so that a job isn't terminated twice"
+	The jobs are selected and marked terminating within sharedAccess, so that a concurrent call skips them.
+	They are terminated outside it, so that their terminated announcements are too, as in #terminateJobId:"
 
-	self critical: [ 
-		managerStartupAndShutdown noWorkersExpectedReason ifNotNil: [ :reason | 
-			(currentlyExecutingJobs values reject: [ :each | 
-				each job isFinished or: [ each job isTerminating ] ]) do: [ :each | 
-					each job errorDetails: (GtRrErrorDetails new
-						errorMessage: reason;
-						setTrace;
-						yourself).
-					self terminateJob: each ] ] ]
+	| jobContexts |
+	jobContexts := self
+			critical: [ managerStartupAndShutdown noWorkersExpectedReason
+					ifNil: [ #() ]
+					ifNotNil: [ :reason | 
+						(currentlyExecutingJobs values
+							reject: [ :each | each job isFinished or: [ each job isTerminating ] ])
+							do: [ :each | 
+								each job
+									errorDetails: (GtRrErrorDetails new
+											errorMessage: reason;
+											setTrace;
+											yourself);
+									markJobTerminating ];
+							yourself ] ].
+	jobContexts do: [ :each | self terminateJobId: each jobId ]
 ]
 
 { #category : #private }
