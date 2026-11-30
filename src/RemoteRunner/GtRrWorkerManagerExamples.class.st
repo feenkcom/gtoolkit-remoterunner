@@ -51,7 +51,7 @@ GtRrWorkerManagerExamples >> failedStartsAreFailures [
 
 { #category : #examples }
 GtRrWorkerManagerExamples >> failuresStopRestarts [
-	"Workers that exit without being stopped by the runner are failures.
+	"Workers that exit on their own before running a task are failures.
 	Restarts stop, and this is announced, once the failures within the failure window reach the limit"
 
 	<gtExample>
@@ -65,18 +65,26 @@ GtRrWorkerManagerExamples >> failuresStopRestarts [
 		for: self.
 	self assert: workerManager maxFailures equals: 3.
 	now := DateAndTime now.
-	self note: 2 exitsOf: workerManager at: now.
+	self
+		note: 2
+		exitsOf: workerManager
+		at: now.
 	self deny: workerManager restartsStopped.
 	self assert: workerManager canStartWorkers.
-	self note: 1 exitsOf: workerManager at: now + 30 seconds.
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now + 30 seconds.
 	self assert: workerManager restartsStopped.
 	self deny: workerManager canStartWorkers.
 	self assert: announcements size equals: 1.
 	self assert: announcements first failures size equals: 3.
-	self assert: announcements first reason equals: workerManager restartsStoppedDescription.
+	self
+		assert: announcements first reason
+		equals: workerManager restartsStoppedDescription.
 	self
 		assert: announcements first description
-		equals: 'worker restarts were stopped after 3 workers exited within 10 minutes without being stopped by the runner, 0 of 2 workers were still running'.
+		equals: 'worker restarts were stopped after 3 workers exited on their own within 10 minutes, before running a task, 0 of 2 workers were still running'.
 	^ workerManager
 ]
 
@@ -239,6 +247,57 @@ GtRrWorkerManagerExamples >> oldFailuresAreForgotten [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> registeredWorkerExitIsAFailure [
+	"A worker that registered but was never assigned a task, then exits, is a failure.
+	This is the case of a worker that fails while applying the code changes at startup"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| process runner workerManager replaceable |
+	process := (self exitedProcesses: 1) first.
+	runner := self runnerWithProcess: process index: '1'.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	runner
+		critical: [ runner managerStartupAndShutdown
+				registerWorker: (self connectionWithWorkerIndex: '1').
+			self deny: (workerManager isReplacedOnExit: process).
+			replaceable := workerManager
+					noteExitedProcesses: {process}
+					at: DateAndTime now ].
+	self assert: replaceable isEmpty.
+	self assert: workerManager failures size equals: 1.
+	self assert: workerManager failures first value equals: '1'.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> repeatedTaskedWorkerExitsNeverStopRestarts [
+	"Workers that keep exiting after being assigned a task never stop the restarts, however many exit within the failure window"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| runner workerManager now |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	now := DateAndTime now.
+	1
+		to: 10
+		do: [ :index | 
+			| process |
+			process := (self exitedProcesses: 1) first.
+			runner
+				critical: [ workerManager recordProcess: process index: index printString.
+					runner
+						noteWorkerAssignedTask: (self connectionWithWorkerIndex: index printString).
+					workerManager noteExitedProcesses: {process} at: now + index seconds ] ].
+	self assert: workerManager maxFailures equals: 3.
+	self assert: workerManager failures isEmpty.
+	self deny: workerManager restartsStopped.
+	self assert: workerManager canStartWorkers.
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> replacementsKeepThePoolSize [
 	"The watchdog only starts the workers missing to reach the pool size.
 	A worker stopped on purpose to shrink the pool is not replaced, and a pool of 0 never starts a worker"
@@ -392,6 +451,19 @@ GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	^ workerManager
 ]
 
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> runnerWithProcess: aProcess index: aString [
+	"Answer a runner without workers, not started, whose worker manager has recorded aProcess as the worker with index aString"
+
+	| runner workerManager |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	runner
+		critical: [ workerManager recordProcess: aProcess index: aString.
+			workerManager processes add: aProcess ].
+	^ runner
+]
+
 { #category : #private }
 GtRrWorkerManagerExamples >> runnerWithoutPortPoolSize: anInteger [
 	"Answer a runner without a port (#none) whose local worker manager has a pool of anInteger workers"
@@ -507,6 +579,116 @@ GtRrWorkerManagerExamples >> stoppedWorkersAwaitingReplacementKeepJobs [
 	workerManager workerStopped: (self connectionWithWorkerIndex: '4').
 	self assert: workerManager noWorkersExpectedReason isNil ]
 		ensure: [ runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> taskAssignmentReachesTheWorkerManager [
+	"Assigning a task to a worker tells the worker manager, so the worker's exit is not a failure.
+	An in-image worker stands in for the local worker process with index 1.
+	The process is recorded after the start: starting forgets the workers of a previous start"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| process runner workerManager worker completed job |
+	process := GtRrWorkerManagerExampleProcess new
+			id: 1;
+			isRunning: true;
+			yourself.
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	completed := Semaphore new.
+	job := self simpleJob.
+	job
+		when: GtRrJobCompletedAnnouncement
+		do: [ :each | completed signal ]
+		for: self.
+	[ runner start.
+	runner
+		critical: [ workerManager recordProcess: process index: '1'.
+			workerManager processes add: process ].
+	worker := GtRrInImageWorker new
+			remoteRunner: runner;
+			yourself.
+	worker attributes at: #gtRrWorkerIndex put: '1'.
+	worker start.
+	runner submitJob: job.
+	self
+		deny: (completed waitTimeoutSeconds: 20)
+		description: 'The job did not complete on the in-image worker'.
+	self assert: (runner critical: [ workerManager isReplacedOnExit: process ]).
+	process isRunning: false.
+	workerManager watchDogCheck.
+	self assert: workerManager processes isEmpty.
+	self assert: workerManager failures isEmpty ]
+		ensure: [ worker ifNotNil: [ worker stop ].
+			runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> taskedWorkerExitIsNotAFailure [
+	"A worker that was assigned a task, then exits, is not a failure: the task retry strategy handles a worker that exits while running a task (e.g. a test that crashes the VM).
+	The watchdog replaces it.
+	A worker the manager didn't start (e.g. in-image) has no worker index and is ignored"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| process runner workerManager connection replaceable |
+	process := (self exitedProcesses: 1) first.
+	runner := self runnerWithProcess: process index: '1'.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	connection := self connectionWithWorkerIndex: '1'.
+	runner
+		critical: [ runner managerStartupAndShutdown registerWorker: connection.
+			runner noteWorkerAssignedTask: connection.
+			runner
+				noteWorkerAssignedTask: (GtRrWorkerConnection new
+						attributes: GtStringContentDictionary new;
+						yourself).
+			self assert: (workerManager isReplacedOnExit: process).
+			replaceable := workerManager
+					noteExitedProcesses: {process}
+					at: DateAndTime now ].
+	self assert: replaceable asArray equals: {process}.
+	self assert: workerManager failures isEmpty.	"The worker index is forgotten with its process"
+	self deny: (runner critical: [ workerManager isReplacedOnExit: process ]).
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> taskedWorkersAreReplacedAfterRestartsStopped [
+	"Once the restarts are stopped, a worker that was assigned a task is still replaced when it exits, like a worker the runner stopped on purpose.
+	Its exit doesn't add to the failures"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| process runner workerManager replaceable |
+	process := GtRrWorkerManagerExampleProcess new
+			id: 4;
+			isRunning: true;
+			yourself.
+	runner := self runnerWithProcess: process index: '4'.
+	runner managerStartupAndShutdown poolSize: 2.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
+	self assert: workerManager restartsStopped.
+	runner
+		critical: [ runner noteWorkerAssignedTask: (self connectionWithWorkerIndex: '4').
+			process isRunning: false.
+			self assert: (workerManager isReplacedOnExit: process).
+			workerManager processes remove: process.
+			replaceable := workerManager
+					noteExitedProcesses: {process}
+					at: DateAndTime now.
+			self assert: replaceable asArray equals: {process}.
+			self
+				assert: (workerManager missingWorkerCountReplacing: replaceable size)
+				equals: 1 ].
+	self assert: workerManager failures size equals: 3.
 	^ workerManager
 ]
 

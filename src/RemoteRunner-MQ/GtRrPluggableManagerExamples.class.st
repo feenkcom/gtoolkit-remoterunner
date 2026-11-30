@@ -65,6 +65,51 @@ GtRrPluggableManagerExamples >> mqStoppedWorkerIsNotAFailure [
 ]
 
 { #category : #examples }
+GtRrPluggableManagerExamples >> mqTaskStartedWorkerIsNotAFailure [
+	"An MQ worker takes its task from the queue, then tells the runner that it started it.
+	The runner passes this on to the pluggable manager's worker manager, so the worker's exit is not a failure.
+	The worker is put directly in the runner's registered workers: the runner has no server manager to register it through"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager runner process connection workerTaskContext replaceable |
+	workerManager := self workerManager.
+	runner := self mqRunnerWith: workerManager.
+	process := (self exitedProcesses: 1) first.
+	connection := GtRrMqWorkerConnection new
+			remoteRunner: runner;
+			attributes: (GtStringContentDictionary new
+					at: #id put: 'example-worker-1';
+					at: #gtRrWorkerIndex put: '1';
+					yourself);
+			yourself.
+	[ runner
+		critical: [ workerManager recordProcess: process index: '1'.
+			(runner instVarNamed: #registeredWorkers)
+				at: 'example-worker-1'
+				put: connection ].
+	runner submitJob: (GtRrTasksJob new tasks: {GtRrExampleValueTask new}).
+	self assert: runner server sentTaskContexts size equals: 1.
+	workerTaskContext := runner server sentTaskContexts first.
+	self deny: (runner critical: [ workerManager isReplacedOnExit: process ]).
+	GtRrWorkerTaskStartedMessage new
+		taskContextId: workerTaskContext taskContextId;
+		taskId: workerTaskContext taskId;
+		jobId: workerTaskContext jobId;
+		workerId: 'example-worker-1';
+		processMq: nil
+			processor: nil
+			for: runner managerStartupAndShutdown.
+	replaceable := runner
+			critical: [ self assert: (workerManager isReplacedOnExit: process).
+				workerManager noteExitedProcesses: {process} at: DateAndTime now ] ]
+		ensure: [ runner stopTimeoutManager ].
+	self assert: replaceable asArray equals: {process}.
+	self assert: workerManager failures isEmpty.
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrPluggableManagerExamples >> restartsReachTheWorkerManager [
 	"The runner's worker restart state and retry go through the pluggable manager to its worker manager.
 	Workers may connect from other machines, so the pluggable manager doesn't cancel jobs even when the restarts are stopped"

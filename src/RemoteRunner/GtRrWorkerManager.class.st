@@ -23,7 +23,8 @@ Class {
 		'failures',
 		'restartsStopped',
 		'stoppedWorkerIndices',
-		'processIndices'
+		'processIndices',
+		'taskedWorkerIndices'
 	],
 	#classVars : [
 		'SharedAccess'
@@ -191,11 +192,12 @@ GtRrWorkerManager >> failures [
 GtRrWorkerManager >> forgetWorkers [
 	"Forget the failures and the workers of a previous start"
 
-	(restartsStopped and: [ remoteRunner isNotNil ]) ifTrue: [ 
-		remoteRunner announceAndLog: GtRrWorkerRestartsResumedAnnouncement new ].
+	(restartsStopped and: [ remoteRunner isNotNil ])
+		ifTrue: [ remoteRunner announceAndLog: GtRrWorkerRestartsResumedAnnouncement new ].
 	failures removeAll.
 	restartsStopped := false.
 	stoppedWorkerIndices removeAll.
+	taskedWorkerIndices removeAll.
 	processIndices removeAll
 ]
 
@@ -256,8 +258,7 @@ GtRrWorkerManager >> initialize [
 	super initialize.
 	workerIndex := 0.
 	autoRestart := true.
-	changesSync := true.
-	"The LanguageLinkSettings are used to determine the executable, image and working directory"
+	changesSync := true.	"The LanguageLinkSettings are used to determine the executable, image and working directory"
 	settings := LanguageLinkSettings pharoDefaultSettings.
 	workerCountCalculator := GtRrWorkerCountCalculator new.
 	processes := OrderedCollection new.
@@ -268,15 +269,19 @@ GtRrWorkerManager >> initialize [
 	failures := OrderedCollection new.
 	restartsStopped := false.
 	stoppedWorkerIndices := Set new.
-	processIndices := IdentityDictionary new.
+	taskedWorkerIndices := Set new.
+	processIndices := IdentityDictionary new
 ]
 
 { #category : #private }
 GtRrWorkerManager >> isReplacedOnExit: aProcess [
-	"Answer a boolean indicating whether the watchdog will replace aProcess when it sees it exited, i.e. the runner stopped it on purpose"
+	"Answer a boolean indicating whether the watchdog will replace aProcess when it sees it exited, i.e. the runner stopped it on purpose or assigned it a task"
 
-	^ self canReplaceStoppedWorkers and: [ 
-		stoppedWorkerIndices includes: (processIndices at: aProcess ifAbsent: [ nil ]) ]
+	| index |
+	index := processIndices at: aProcess ifAbsent: [ ^ false ].
+	^ self canReplaceStoppedWorkers
+		and: [ (stoppedWorkerIndices includes: index)
+				or: [ taskedWorkerIndices includes: index ] ]
 ]
 
 { #category : #testing }
@@ -349,15 +354,15 @@ GtRrWorkerManager >> maxFailures [
 ]
 
 { #category : #private }
-GtRrWorkerManager >> missingWorkerCountReplacing: aNumberStoppedOnPurpose [
+GtRrWorkerManager >> missingWorkerCountReplacing: aNumberReplaceable [
 	"Answer how many workers the watchdog should start to reach the pool size.
-	Once the restarts are stopped, only the workers that the runner just stopped on purpose (job terminated, task timeout, heartbeat lost) are replaced, otherwise the pool would drain.
+	Once the restarts are stopped, only the workers that just exited and are replaceable (stopped on purpose by the runner, or assigned a task) are replaced, otherwise the pool would drain, see #noteExitedProcesses:at:.
 	Must be called within sharedAccess."
 
 	| missing |
 	missing := self poolSize - processes size max: 0.
 	self canStartWorkers ifTrue: [ ^ missing ].
-	self canReplaceStoppedWorkers ifTrue: [ ^ missing min: aNumberStoppedOnPurpose ].
+	self canReplaceStoppedWorkers ifTrue: [ ^ missing min: aNumberReplaceable ].
 	^ 0
 ]
 
@@ -473,21 +478,27 @@ GtRrWorkerManager >> noWorkersExpectedReason [
 
 { #category : #private }
 GtRrWorkerManager >> noteExitedProcesses: aCollection at: aDateAndTime [
-	"Count the exited processes that the runner didn't stop on purpose as failures, see #checkFailuresAt:.
-	Answer the processes that the runner stopped on purpose.
+	"Classify the exited processes:
+	- stopped by the runner on purpose: replaced;
+	- assigned a task: replaced, not a failure, the task retry strategy handles a worker that exits while running a task;
+	- otherwise, i.e. exited on its own before running a task: a failure, see #checkFailuresAt:.
+	Answer the processes to replace.
 	Must be called within sharedAccess."
 
-	| stoppedOnPurpose |
-	stoppedOnPurpose := OrderedCollection new.
-	aCollection do: [ :each | | index |
-		index := processIndices removeKey: each ifAbsent: [ nil ].
-		(stoppedWorkerIndices includes: index)
-			ifTrue: [ 
-				stoppedWorkerIndices remove: index.
-				stoppedOnPurpose add: each ]
-			ifFalse: [ self addFailure: aDateAndTime -> index ] ].
+	| replaceable |
+	replaceable := OrderedCollection new.
+	aCollection
+		do: [ :each | 
+			| index |
+			index := processIndices removeKey: each ifAbsent: [ nil ].
+			((stoppedWorkerIndices includes: index)
+				or: [ taskedWorkerIndices includes: index ])
+				ifTrue: [ stoppedWorkerIndices remove: index ifAbsent: [  ].
+					taskedWorkerIndices remove: index ifAbsent: [  ].
+					replaceable add: each ]
+				ifFalse: [ self addFailure: aDateAndTime -> index ] ].
 	self checkFailuresAt: aDateAndTime.
-	^ stoppedOnPurpose
+	^ replaceable
 ]
 
 { #category : #private }
@@ -587,9 +598,12 @@ GtRrWorkerManager >> removeExitedProcesses [
 	| exited |
 	exited := processes reject: #isRunning.
 	processes removeAll: exited.
-	exited do: [ :each | 
-		(processIndices removeKey: each ifAbsent: [ nil ])
-			ifNotNil: [ :index | stoppedWorkerIndices remove: index ifAbsent: [ ] ] ]
+	exited
+		do: [ :each | 
+			(processIndices removeKey: each ifAbsent: [ nil ])
+				ifNotNil: [ :index | 
+					stoppedWorkerIndices remove: index ifAbsent: [  ].
+					taskedWorkerIndices remove: index ifAbsent: [  ] ] ]
 ]
 
 { #category : #private }
@@ -615,14 +629,15 @@ GtRrWorkerManager >> restartsStopped [
 { #category : #private }
 GtRrWorkerManager >> restartsStoppedDescription [
 	"Answer a description of why the worker restarts were stopped"
-	^String streamContents: 
-			[:stream |
+
+	^ String
+		streamContents: [ :stream | 
 			stream
 				<< 'worker restarts were stopped after ';
 				print: failures size;
-				<< ' workers exited within ';
+				<< ' workers exited on their own within ';
 				<< self failureWindow humanReadablePrintString;
-				<< ' without being stopped by the runner']
+				<< ', before running a task' ]
 ]
 
 { #category : #'start-stop' }
@@ -659,18 +674,17 @@ GtRrWorkerManager >> shutdownLocalWorkers [
 	"Stop the watchdog and terminate the worker processes.
 	Within sharedAccess, so that a concurrent retry can't start workers that would be left running"
 
-	self criticalIfRunner: [ 
-		state := #stopping.
-		watchDog ifNotNil: 
-			[ [ watchDog terminate ]
-				on: ProcessAlreadyTerminating
-				do: [ "noop" ] ].
-		watchDog := nil.
-		processes do: #terminate.
-		processes removeAll.
-		processIndices removeAll.
-		stoppedWorkerIndices removeAll.
-		state := #stopped ]
+	self
+		criticalIfRunner: [ state := #stopping.
+			watchDog
+				ifNotNil: [ [ watchDog terminate ] on: ProcessAlreadyTerminating do: [  "noop" ] ].
+			watchDog := nil.
+			processes do: #terminate.
+			processes removeAll.
+			processIndices removeAll.
+			stoppedWorkerIndices removeAll.
+			taskedWorkerIndices removeAll.
+			state := #stopped ]
 ]
 
 { #category : #'start-stop' }
@@ -764,22 +778,38 @@ GtRrWorkerManager >> summaryAttributes [
 { #category : #private }
 GtRrWorkerManager >> watchDogCheck [
 	"Check for workers that exited, then start the missing workers up to the pool size if appropriate, see #missingWorkerCountReplacing:.
-	Workers that exit without being stopped by the runner are failures, see #noteExitedProcesses:at:"
+	Workers that exit on their own before running a task are failures, see #noteExitedProcesses:at:"
 
 	"Terminate if the session has changed to prevent the possibility of accidentally starting workers because the image was saved in an inconsistent state."
-	currentSession = SessionManager default currentSession ifFalse: [ 
-		state := #sessionIdChanged.
-		^ self ].
-	remoteRunner critical: [ | exited stoppedOnPurpose started |
-		exited := processes reject: #isRunning.
-		processes removeAll: exited.
-		stoppedOnPurpose := self noteExitedProcesses: exited at: DateAndTime now.
-		started := self startWorkers: (self missingWorkerCountReplacing: stoppedOnPurpose size).
-		exited withIndexDo: [ :each :index | 
-			remoteRunner announceAndLog: (GtRrWorkerReplacedAnnouncement new
-				oldProcess: each;
-				newProcess: (started at: index ifAbsent: [ nil ])) ] ].
+
+	currentSession = SessionManager default currentSession
+		ifFalse: [ state := #sessionIdChanged.
+			^ self ].
+	remoteRunner
+		critical: [ | exited replaceable started |
+			exited := processes reject: #isRunning.
+			processes removeAll: exited.
+			replaceable := self noteExitedProcesses: exited at: DateAndTime now.
+			started := self
+					startWorkers: (self missingWorkerCountReplacing: replaceable size).
+			exited
+				withIndexDo: [ :each :index | 
+					remoteRunner
+						announceAndLog: (GtRrWorkerReplacedAnnouncement new
+								oldProcess: each;
+								newProcess: (started at: index ifAbsent: [ nil ])) ] ].
 	remoteRunner terminateJobsOnNoWorkers
+]
+
+{ #category : #'api - worker' }
+GtRrWorkerManager >> workerAssignedTask: aWorkerConnection [
+	"The runner assigned a task to the supplied worker.
+	From now on its exit is not a failure: a worker that exits while running a task (e.g. a test that crashes the VM) is handled by the task retry strategy, and the watchdog replaces it, see #noteExitedProcesses:at:.
+	Must be called within sharedAccess."
+
+	aWorkerConnection attributes
+		at: #gtRrWorkerIndex
+		ifPresent: [ :index | (processIndices includes: index) ifTrue: [ taskedWorkerIndices add: index ] ]
 ]
 
 { #category : #accessing }

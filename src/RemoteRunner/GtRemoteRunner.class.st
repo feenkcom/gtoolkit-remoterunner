@@ -327,31 +327,32 @@ GtRemoteRunner >> assignTasksToWorkers [
 	Must be called within sharedAccess.
 	
 	Note that we are using a SharedQueue for the taskQueue, so a simpler architecture would be for each worker to wait directly on the taskQueue.  However workers can disconnect at any time, which would terminate the process that is waiting on the taskQueue... and that can crash the VM."
+
 	| taskContext busyWorkers |
+	(availableWorkers isEmpty or: [ currentlyExecutingJobs isEmpty ])
+		ifTrue: [ ^ self ].
 
-	(availableWorkers isEmpty or: [ currentlyExecutingJobs isEmpty ]) ifTrue: [ ^ self ].
-
-	busyWorkers := OrderedCollection new.
-	"Loop around assigning tasks to workers until there either no more workers or no more tasks available"
-	sharedAccess assertIsOwner.
-	"availableWorkers reverseSelect: #notNil thenDo: [ :workerFuture |"
-	availableWorkers reverseDo: [ :workerFuture |
-		taskContext := self getNextTaskFor: workerFuture.
-		(taskContext isNotNil and: [ taskContext job isStarted ]) ifTrue:
-			[ taskContext
-				workerFuture: workerFuture;
-				markTaskStarted.
-			self addCurrentlyExecutingTask: taskContext.
-			"Set the task in the workerFuture, this will signal the workerFuture's semaphore, waking up the workerFuture's process"
-			workerFuture taskContext: taskContext.
-			busyWorkers add: workerFuture.
-			timeoutManager addContext: taskContext ] ].
-	busyWorkers do: [ :each |
-		availableWorkers 
-			remove: each
-			ifAbsent: [ StringSignal emit: 'Unable to mark unavailable: ', each printString.
-				self error: 'Unable to mark unavailable' ] ].
-	runnerStats updateAvailableWorkerCounts: availableWorkers.
+	busyWorkers := OrderedCollection new.	"Loop around assigning tasks to workers until there either no more workers or no more tasks available"
+	sharedAccess assertIsOwner.	"availableWorkers reverseSelect: #notNil thenDo: [ :workerFuture |"
+	availableWorkers
+		reverseDo: [ :workerFuture | 
+			taskContext := self getNextTaskFor: workerFuture.
+			(taskContext isNotNil and: [ taskContext job isStarted ])
+				ifTrue: [ taskContext
+						workerFuture: workerFuture;
+						markTaskStarted.
+					self noteWorkerAssignedTask: workerFuture connection.
+					self addCurrentlyExecutingTask: taskContext.	"Set the task in the workerFuture, this will signal the workerFuture's semaphore, waking up the workerFuture's process"
+					workerFuture taskContext: taskContext.
+					busyWorkers add: workerFuture.
+					timeoutManager addContext: taskContext ] ].
+	busyWorkers
+		do: [ :each | 
+			availableWorkers
+				remove: each
+				ifAbsent: [ StringSignal emit: 'Unable to mark unavailable: ' , each printString.
+					self error: 'Unable to mark unavailable' ] ].
+	runnerStats updateAvailableWorkerCounts: availableWorkers
 ]
 
 { #category : #accessing }
@@ -862,6 +863,14 @@ GtRemoteRunner >> nextTaskSerializedForWorkerId: aUidString [
 	"Answer the next task allocated to the worker that is waiting on this method serialised for transmission over the wire"
 
 	^ LeJsonV4 uniqueInstance serialize: (self nextTaskForWorkerId: aUidString)
+]
+
+{ #category : #'api - worker' }
+GtRemoteRunner >> noteWorkerAssignedTask: aWorkerConnection [
+	"The receiver assigned a task to the supplied worker.
+	Must be called within sharedAccess."
+
+	managerStartupAndShutdown workerAssignedTask: aWorkerConnection
 ]
 
 { #category : #'api - worker' }

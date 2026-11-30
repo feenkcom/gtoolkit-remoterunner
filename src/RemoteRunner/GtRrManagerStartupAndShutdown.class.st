@@ -121,6 +121,14 @@ GtRrManagerStartupAndShutdown >> stopInImageWorker [
 ]
 
 { #category : #'api - worker' }
+GtRrManagerStartupAndShutdown >> workerAssignedTask: aWorkerConnection [
+	"The runner assigned a task to the supplied worker.
+	Subclasses that start workers can use this to tell a worker that failed before running a task from one that failed while running a task"
+
+	
+]
+
+{ #category : #'api - worker' }
 GtRrManagerStartupAndShutdown >> workerRestartsStopped [
 	"Answer a boolean indicating whether the receiver stopped restarting workers that kept failing.
 	Subclasses that start workers answer their state"

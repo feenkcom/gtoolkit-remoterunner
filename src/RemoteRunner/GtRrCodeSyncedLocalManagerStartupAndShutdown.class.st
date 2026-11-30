@@ -25,8 +25,8 @@ GtRrCodeSyncedLocalManagerStartupAndShutdown >> initialize [
 
 { #category : #'api - worker' }
 GtRrCodeSyncedLocalManagerStartupAndShutdown >> registerWorker: aWorkerConnection [
-
-	aWorkerConnection attributes at: #codeSynced put: true.
+	super registerWorker: aWorkerConnection.
+	aWorkerConnection attributes at: #codeSynced put: true
 ]
 
 { #category : #'startup - shutdown' }

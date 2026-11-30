@@ -115,6 +115,11 @@ GtRrLocalManagerStartupAndShutdown >> processCount [
 	^ self workerManager processCount
 ]
 
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> registerWorker: aWorkerConnection [
+	self workerManager registerWorker: aWorkerConnection
+]
+
 { #category : #'startup - shutdown' }
 GtRrLocalManagerStartupAndShutdown >> retryWorkerStartup [
 
@@ -150,6 +155,11 @@ GtRrLocalManagerStartupAndShutdown >> summaryAttributes [
 		add: { #Running. self isRunning. self. };
 		add: { #ProcessCount. self processCount. self workerManager. };
 		yourself
+]
+
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> workerAssignedTask: aWorkerConnection [
+	self workerManager workerAssignedTask: aWorkerConnection
 ]
 
 { #category : #accessing }

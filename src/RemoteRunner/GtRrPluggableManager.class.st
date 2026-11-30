@@ -140,6 +140,13 @@ GtRrPluggableManager >> stopInImageWorker [
 	inImageWorker := nil.
 ]
 
+{ #category : #'api - worker' }
+GtRrPluggableManager >> workerAssignedTask: aWorkerConnection [
+	"The runner assigned a task to the supplied worker: from now on its exit is not a failure"
+
+	workerManager ifNotNil: [ workerManager workerAssignedTask: aWorkerConnection ]
+]
+
 { #category : #accessing }
 GtRrPluggableManager >> workerManager [
 	^ workerManager
