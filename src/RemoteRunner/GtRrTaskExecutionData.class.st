@@ -27,7 +27,7 @@ GtRrTaskExecutionData class >> leJsonV4Name [
 { #category : #accessing }
 GtRrTaskExecutionData >> additionalData [
 
-	^ additionalData ifNil: [ additionalData := Dictionary new ]
+	^ additionalData ifNil: [ additionalData := GtStringContentDictionary new ]
 ]
 
 { #category : #accessing }
