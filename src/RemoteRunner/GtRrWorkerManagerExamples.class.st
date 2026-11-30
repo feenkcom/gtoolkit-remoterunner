@@ -81,6 +81,35 @@ GtRrWorkerManagerExamples >> failuresStopRestarts [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> jobWithoutPortWaitsForInImageWorker [
+	"A job submitted to a runner without a port waits for a worker instead of being cancelled.
+	An in-image worker started afterwards runs it"
+
+	<gtExample>
+	<return: #GtRrTasksJob>
+	| runner completed job |
+	runner := self runnerWithoutPortPoolSize: 2.
+	completed := Semaphore new.
+	job := self simpleJob.
+	job
+		when: GtRrJobCompletedAnnouncement
+		do: [ :each | completed signal ]
+		for: self.
+	[ runner start.
+	runner submitJob: job.
+	self assert: job state equals: #started.
+	runner managerStartupAndShutdown startInImageWorker.
+	self
+		deny: (completed waitTimeoutSeconds: 20)
+		description: 'The job did not complete on the in-image worker'.
+	self assert: job state equals: #completed.
+	self assert: job errorDetails isNil.
+	self assert: runner managerStartupAndShutdown workerManager processes isEmpty ]
+		ensure: [ runner stop ].
+	^ job
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> jobsRunOnRemainingWorkers [
 	"Stopping the worker restarts keeps the registered workers: jobs still run on them"
 
@@ -131,14 +160,23 @@ GtRrWorkerManagerExamples >> maxFailuresDependsOnPoolSize [
 	^ workerManager
 ]
 
-{ #category : #'private - helpers' }
-GtRrWorkerManagerExamples >> note: anInteger exitsOf: aWorkerManager at: aDateAndTime [
-	"Let the supplied worker manager note anInteger worker processes that exited on their own"
+{ #category : #examples }
+GtRrWorkerManagerExamples >> noLocalWorkersWithoutPort [
+	"A local worker manager whose runner has no port (#none) starts neither worker processes nor the watchdog: the workers couldn't connect.
+	It doesn't cancel jobs either, a worker may still register on its own (in-image, or connected manually)"
 
-	^ aWorkerManager remoteRunner critical: [ 
-		aWorkerManager
-			noteExitedProcesses: (self exitedProcesses: anInteger)
-			at: aDateAndTime ]
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| runner workerManager |
+	runner := self runnerWithoutPortPoolSize: 2.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.
+	self assert: workerManager processes isEmpty.
+	self deny: workerManager isRunning.
+	self assert: (runner critical: [ workerManager noWorkersExpectedReason ]) isNil ]
+		ensure: [ runner stop ].
+	self assert: workerManager processes isEmpty.
+	^ workerManager
 ]
 
 { #category : #examples }
@@ -147,24 +185,41 @@ GtRrWorkerManagerExamples >> noWorkersExpected [
 
 	<gtExample>
 	<return: #GtRrWorkerManager>
-	| workerManager runningProcess |
-	workerManager := self workerManagerWithPoolSize: 2.
+	| runner workerManager runningProcess |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.
 	self assert: workerManager noWorkersExpectedReason isNil.
 	workerManager autoRestart: false.
-	self assert: (workerManager noWorkersExpectedReason
-		includesSubstring: 'automatic restart is disabled').
+	self
+		assert: (workerManager noWorkersExpectedReason
+				includesSubstring: 'automatic restart is disabled').
 	runningProcess := GtRrWorkerManagerExampleProcess new
-		id: 1;
-		isRunning: true;
-		yourself.
+			id: 1;
+			isRunning: true;
+			yourself.
 	workerManager processes add: runningProcess.
 	self assert: workerManager noWorkersExpectedReason isNil.
 	runningProcess isRunning: false.
 	workerManager autoRestart: true.
-	self note: 3 exitsOf: workerManager at: DateAndTime now.
-	self assert: (workerManager noWorkersExpectedReason
-		includesSubstring: 'restarts were stopped').
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
+	self
+		assert: (workerManager noWorkersExpectedReason
+				includesSubstring: 'restarts were stopped') ] ensure: [ runner stop ].
 	^ workerManager
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> note: anInteger exitsOf: aWorkerManager at: aDateAndTime [
+	"Let the supplied worker manager note anInteger worker processes that exited on their own"
+
+	^ aWorkerManager remoteRunner critical: [ 
+		aWorkerManager
+			noteExitedProcesses: (self exitedProcesses: anInteger)
+			at: aDateAndTime ]
 ]
 
 { #category : #examples }
@@ -218,48 +273,21 @@ GtRrWorkerManagerExamples >> restartsAreNotStoppedWithoutAutoRestart [
 
 	<gtExample>
 	<return: #GtRrWorkerManager>
-	| workerManager |
-	workerManager := self workerManagerWithPoolSize: 2.
+	| runner workerManager |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
 	workerManager autoRestart: false.
-	self note: 3 exitsOf: workerManager at: DateAndTime now.
+	[ runner start.
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
 	self deny: workerManager restartsStopped.
 	self
 		assert: workerManager noWorkersExpectedReason
-		equals: 'No worker can run this job: all workers exited and automatic restart is disabled'.
-	^ workerManager
-]
-
-{ #category : #examples }
-GtRrWorkerManagerExamples >> restartsStoppedCancelJobs [
-	"When the worker restarts are stopped and no worker is left, a job is cancelled with the reason instead of waiting forever.
-	Retrying the worker startup announces it, after that jobs wait for workers again"
-
-	<gtExample>
-	<return: #GtRemoteRunner>
-	| runner workerManager cancelledJob waitingJob resumed |
-	runner := self runnerWithoutWorkers.
-	workerManager := runner managerStartupAndShutdown workerManager.
-	resumed := OrderedCollection new.
-	runner
-		when: GtRrWorkerRestartsResumedAnnouncement
-		do: [ :each | resumed add: each ]
-		for: self.
-	[ runner start.
-	self note: 3 exitsOf: workerManager at: DateAndTime now.
-	self assert: runner workerRestartsStopped.
-	cancelledJob := runner submitJob: self simpleJob.
-	self assert: cancelledJob state equals: #cancelled.
-	self assert: (cancelledJob errorDetails errorMessage
-		includesSubstring: 'No worker can run this job: worker restarts were stopped').
-	runner retryWorkerStartup.
-	self deny: runner workerRestartsStopped.
-	self assert: workerManager failures isEmpty.
-	self assert: resumed size equals: 1.
-	waitingJob := runner submitJob: self simpleJob.
-	self assert: waitingJob state equals: #started.
-	self assert: waitingJob errorDetails isNil ]
+		equals: 'No worker can run this job: all workers exited and automatic restart is disabled' ]
 		ensure: [ runner stop ].
-	^ runner
+	^ workerManager
 ]
 
 { #category : #examples }
@@ -308,6 +336,39 @@ GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> restartsStoppedCancelJobs [
+	"When the worker restarts are stopped and no worker is left, a job is cancelled with the reason instead of waiting forever.
+	Retrying the worker startup announces it, after that jobs wait for workers again"
+
+	<gtExample>
+	<return: #GtRemoteRunner>
+	| runner workerManager cancelledJob waitingJob resumed |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	resumed := OrderedCollection new.
+	runner
+		when: GtRrWorkerRestartsResumedAnnouncement
+		do: [ :each | resumed add: each ]
+		for: self.
+	[ runner start.
+	self note: 3 exitsOf: workerManager at: DateAndTime now.
+	self assert: runner workerRestartsStopped.
+	cancelledJob := runner submitJob: self simpleJob.
+	self assert: cancelledJob state equals: #cancelled.
+	self assert: (cancelledJob errorDetails errorMessage
+		includesSubstring: 'No worker can run this job: worker restarts were stopped').
+	runner retryWorkerStartup.
+	self deny: runner workerRestartsStopped.
+	self assert: workerManager failures isEmpty.
+	self assert: resumed size equals: 1.
+	waitingJob := runner submitJob: self simpleJob.
+	self assert: waitingJob state equals: #started.
+	self assert: waitingJob errorDetails isNil ]
+		ensure: [ runner stop ].
+	^ runner
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	"Retrying forgets the worker processes that already exited, the watchdog doesn't count them as new failures"
 
@@ -331,17 +392,31 @@ GtRrWorkerManagerExamples >> retryForgetsExitedWorkers [
 	^ workerManager
 ]
 
-{ #category : #'private - helpers' }
-GtRrWorkerManagerExamples >> runnerWithoutWorkers [
-	"Answer a runner whose worker manager has a pool of 0 workers.
-	Starting it starts the watchdog, but no worker process"
+{ #category : #private }
+GtRrWorkerManagerExamples >> runnerWithoutPortPoolSize: anInteger [
+	"Answer a runner without a port (#none) whose local worker manager has a pool of anInteger workers"
+
 	| runner |
 	runner := GtRemoteRunner new port: #none.
 	runner managerStartupAndShutdown: GtRrLocalManagerStartupAndShutdown new.
 	runner managerStartupAndShutdown
 		changesSync: false;
+		poolSize: anInteger.
+	^ runner
+]
+
+{ #category : #'private - helpers' }
+GtRrWorkerManagerExamples >> runnerWithoutWorkers [
+	"Answer a runner whose worker manager has a pool of 0 workers.
+	It has a port, so starting it starts the watchdog, but no worker process"
+
+	| runner |
+	runner := GtRemoteRunner new port: 0.
+	runner managerStartupAndShutdown: GtRrLocalManagerStartupAndShutdown new.
+	runner managerStartupAndShutdown
+		changesSync: false;
 		poolSize: 0.
-	^runner
+	^ runner
 ]
 
 { #category : #'private - helpers' }
@@ -416,16 +491,22 @@ GtRrWorkerManagerExamples >> stoppedWorkersAwaitingReplacementKeepJobs [
 
 	<gtExample>
 	<return: #GtRrWorkerManager>
-	| workerManager stopped |
-	workerManager := self workerManagerWithPoolSize: 2.
-	self note: 3 exitsOf: workerManager at: DateAndTime now.
+	| runner workerManager stopped |
+	runner := self runnerWithoutWorkers.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	[ runner start.
+	self
+		note: 3
+		exitsOf: workerManager
+		at: DateAndTime now.
 	stopped := (self exitedProcesses: 1) first.
-	workerManager remoteRunner critical: [ 
-		workerManager recordProcess: stopped index: '4'.
-		workerManager processes add: stopped ].
+	runner
+		critical: [ workerManager recordProcess: stopped index: '4'.
+			workerManager processes add: stopped ].
 	self assert: workerManager noWorkersExpectedReason notNil.
 	workerManager workerStopped: (self connectionWithWorkerIndex: '4').
-	self assert: workerManager noWorkersExpectedReason isNil.
+	self assert: workerManager noWorkersExpectedReason isNil ]
+		ensure: [ runner stop ].
 	^ workerManager
 ]
 

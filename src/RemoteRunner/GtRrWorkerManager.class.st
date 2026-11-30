@@ -174,17 +174,17 @@ GtRrWorkerManager >> criticalIfRunner: aBlock [
 ]
 
 { #category : #accessing }
-GtRrWorkerManager >> failures [
-	"Answer the recent worker failures, associations of the exit time and the worker index"
-
-	^ failures
-]
-
-{ #category : #accessing }
 GtRrWorkerManager >> failureWindow [
 	"Worker failures older than this are forgotten"
 
 	^ 10 minutes
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> failures [
+	"Answer the recent worker failures, associations of the exit time and the worker index"
+
+	^ failures
 ]
 
 { #category : #private }
@@ -451,6 +451,26 @@ GtRrWorkerManager >> newWorkerLocalProcessArgumentsFor: someSettings [
 	^ args
 ]
 
+{ #category : #'api - worker' }
+GtRrWorkerManager >> noWorkersExpectedReason [
+	"Answer a description of why no worker will be able to run a job, or nil if a worker is registered, its process is still running or a worker may still be started.
+	While the receiver isn't running (never started, or stopped) it starts no workers, but a worker may still register on its own (in-image, or connected manually), so answer nil.
+	Must be called within sharedAccess."
+
+	remoteRunner registeredWorkers ifNotEmpty: [ ^ nil ].
+	state = #sessionIdChanged
+		ifTrue: [ ^ 'No worker can run this job: the image session changed, workers are not restarted' ].
+	state = #running ifFalse: [ ^ nil ].
+	(self canStartWorkers
+		or: [ processes
+				anySatisfy: [ :each | each isRunning or: [ self isReplacedOnExit: each ] ] ])
+		ifTrue: [ ^ nil ].
+	^ 'No worker can run this job: '
+		, (restartsStopped
+				ifTrue: [ self restartsStoppedDescription ]
+				ifFalse: [ 'all workers exited and automatic restart is disabled' ])
+]
+
 { #category : #private }
 GtRrWorkerManager >> noteExitedProcesses: aCollection at: aDateAndTime [
 	"Count the exited processes that the runner didn't stop on purpose as failures, see #checkFailuresAt:.
@@ -480,22 +500,6 @@ GtRrWorkerManager >> noteFailedStart: anError [
 	self addFailure: now -> nil.
 	remoteRunner announceStatusMessageWithString: 'Failed to start a worker: ' , anError messageText asString.
 	self checkFailuresAt: now
-]
-
-{ #category : #'api - worker' }
-GtRrWorkerManager >> noWorkersExpectedReason [
-	"Answer a description of why no worker will be able to run a job, or nil if a worker is registered, its process is still running or a worker may still be started.
-	Must be called within sharedAccess."
-
-	remoteRunner registeredWorkers ifNotEmpty: [ ^ nil ].
-	state = #sessionIdChanged ifTrue: [ 
-		^ 'No worker can run this job: the image session changed, workers are not restarted' ].
-	(self canStartWorkers or: [ 
-		processes anySatisfy: [ :each | each isRunning or: [ self isReplacedOnExit: each ] ] ])
-			ifTrue: [ ^ nil ].
-	^ 'No worker can run this job: ' , (restartsStopped
-		ifTrue: [ self restartsStoppedDescription ]
-		ifFalse: [ 'all workers exited and automatic restart is disabled' ])
 ]
 
 { #category : #accessing }
@@ -710,12 +714,6 @@ GtRrWorkerManager >> startWatchdog [
 		 ] ] forkNamed: 'GtRrWorkerManager local watch dog'.
 ]
 
-{ #category : #'start-stop' }
-GtRrWorkerManager >> startup [
-
-	self startLocalWorkers.
-]
-
 { #category : #private }
 GtRrWorkerManager >> startWorker [
 	"Start a worker process and answer it, or nil if it couldn't be started.
@@ -740,6 +738,12 @@ GtRrWorkerManager >> startWorkers: anInteger [
 	anInteger timesRepeat: [ 
 		started add: (self startWorker ifNil: [ ^ started ]) ].
 	^ started
+]
+
+{ #category : #'start-stop' }
+GtRrWorkerManager >> startup [
+
+	self startLocalWorkers.
 ]
 
 { #category : #accessing }

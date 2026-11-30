@@ -137,12 +137,10 @@ GtRrLocalManagerStartupAndShutdown >> signalWatchdog [
 ]
 
 { #category : #'startup - shutdown' }
-GtRrLocalManagerStartupAndShutdown >> startup [ 
-
+GtRrLocalManagerStartupAndShutdown >> startup [
 	self assert: self isRunning not.
-	super startup.
-
-	self workerManager startLocalWorkers.
+	super startup.	"Local workers connect to the runner's port: without one they can't register"
+	remoteRunner port = #none ifFalse: [ self workerManager startLocalWorkers ]
 ]
 
 { #category : #ui }
