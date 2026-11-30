@@ -1664,6 +1664,7 @@ GtRemoteRunner >> terminateJobId: aJobId [
 GtRemoteRunner >> terminateJobsOnNoWorkers [
 	"Terminate the running jobs if no worker will be able to run them,
 	see GtRrManagerStartupAndShutdown>>noWorkersExpectedReason.
+	A job that already has error details keeps them, it is still terminated. The details created here carry no trace: the stack of the caller (often the watchdog) tells the user nothing.
 	The jobs are selected and marked terminating within sharedAccess, so that a concurrent call skips them.
 	They are terminated outside it, so that their terminated announcements are too, as in #terminateJobId:"
 
@@ -1675,12 +1676,12 @@ GtRemoteRunner >> terminateJobsOnNoWorkers [
 						(currentlyExecutingJobs values
 							reject: [ :each | each job isFinished or: [ each job isTerminating ] ])
 							do: [ :each | 
-								each job
-									errorDetails: (GtRrErrorDetails new
-											errorMessage: reason;
-											setTrace;
-											yourself);
-									markJobTerminating ];
+								each job errorDetails
+									ifNil: [ each job
+											errorDetails: (GtRrErrorDetails new
+													errorMessage: reason;
+													yourself) ].
+								each job markJobTerminating ];
 							yourself ] ].
 	jobContexts do: [ :each | self terminateJobId: each jobId ]
 ]

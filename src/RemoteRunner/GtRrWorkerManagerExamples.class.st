@@ -431,6 +431,45 @@ GtRrWorkerManagerExamples >> noWorkersExpected [
 	^ workerManager
 ]
 
+{ #category : #examples }
+GtRrWorkerManagerExamples >> noWorkersTerminationKeepsErrorDetails [
+	"Cancelling the jobs that no worker can run keeps the error details a job already has, the job is still cancelled.
+	The error details created for the other jobs give the reason, without a trace: the stack of the caller tells the user nothing"
+
+	<gtExample>
+	<return: #GtRemoteRunner>
+	| spawns runner workerManager earlier first second |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 1.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	earlier := GtRrErrorDetails new
+			errorMessage: 'An earlier error';
+			yourself.
+	[ runner start.
+	self
+		waitFor: [ runner
+				critical: [ workerManager processes size = 1 and: [ workerManager startingCount = 0 ] ] ]
+		description: 'The watchdog did not start the worker'.
+	first := runner submitJob: self simpleJob.
+	second := runner submitJob: self simpleJob.
+	self assert: first state equals: #started.
+	self assert: second state equals: #started.
+	first errorDetails: earlier.
+	runner
+		critical: [ workerManager autoRestart: false.
+			spawns first second isRunning: false ].
+	runner terminateJobsOnNoWorkers.
+	self assert: first state equals: #cancelled.
+	self assert: second state equals: #cancelled.
+	self assert: first errorDetails identicalTo: earlier.
+	self
+		assert: second errorDetails errorMessage
+		equals: 'No worker can run this job: all workers exited and automatic restart is disabled'.
+	self assert: second errorDetails trace isNil ] ensure: [ runner stop ].
+	^ runner
+]
+
 { #category : #'private - helpers' }
 GtRrWorkerManagerExamples >> note: anInteger exitsOf: aWorkerManager at: aDateAndTime [
 	"Let the supplied worker manager note anInteger worker processes that exited on their own, then make the announcements it decided"
@@ -949,13 +988,12 @@ GtRrWorkerManagerExamples >> restartsAreNotStoppedWithoutAutoRestart [
 
 { #category : #examples }
 GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
-	"Start a real worker process that cannot start (its worker class does not exist).
+	"Start a real worker process that cannot start (its worker class does not exist), each exits during startup.
 	The watchdog restarts it until too many failed, then stops the restarts and cancels the waiting job.
-	Takes about 90 seconds: the watchdog checks the workers every 30 seconds"
+	A short watchdog period and a failure limit of 2 keep it short, about 2 seconds: each failure costs the startup of a worker image, about a second. With the default 30 second period it took 90 seconds or more"
 
 	<gtExample>
-	<noTest>
-	<timeLimit: 300000>
+	<timeLimit: 60000>
 	<return: #GtRemoteRunner>
 	| runner workerManager stopped ended job |
 	runner := GtRemoteRunner new port: 0.
@@ -964,32 +1002,39 @@ GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
 		changesSync: false;
 		poolSize: 1.
 	workerManager := runner managerStartupAndShutdown workerManager.
-	workerManager workerClassName: 'GtRrNoSuchWorkerClass'.
+	workerManager
+		workerClassName: 'GtRrNoSuchWorkerClass';
+		watchdogPeriod: 200 milliSeconds;
+		maxFailures: 2;
+		failureWindow: 5 minutes.
 	stopped := Semaphore new.
 	ended := Semaphore new.
 	runner
 		when: GtRrWorkerRestartsStoppedAnnouncement
-		do: [:each | stopped signal]
+		do: [ :each | stopped signal ]
 		for: self.
-	job := self simpleJob.
-	"A terminated job announces its completion, its state is #cancelled"
+	job := self simpleJob.	"A terminated job announces its completion, its state is #cancelled"
 	job
 		when: GtRrJobCompletedAnnouncement
-		do: [:each | ended signal]
+		do: [ :each | ended signal ]
 		for: self.
-	[runner start.
+	[ runner start.
 	runner submitJob: job.
-	self deny: (stopped waitTimeoutSeconds: 180)
+	self
+		deny: (stopped waitTimeoutSeconds: 45)
 		description: 'The worker restarts were not stopped'.
-	self deny: (ended waitTimeoutSeconds: 30)
-		description: 'The job did not end'.
+	self deny: (ended waitTimeoutSeconds: 10) description: 'The job did not end'.
 	self assert: job state equals: #cancelled.
-	self assert: workerManager failures size equals: 3.
+	self assert: workerManager failures size equals: 2.
+	self
+		assert: (workerManager failures allSatisfy: [ :each | each value notNil ])
+		description: 'A failure was a worker that could not be spawned, not a worker process that exited'.
 	self assert: workerManager processes isEmpty.
-	self assert: (job errorDetails errorMessage
-				includesSubstring: 'No worker can run this job: worker restarts were stopped')]
-		ensure: [runner stop].
-	^runner
+	self
+		assert: job errorDetails errorMessage
+		equals: 'No worker can run this job: worker restarts were stopped after 2 workers exited on their own within 5 minutes, before running a task' ]
+		ensure: [ runner stop ].
+	^ runner
 ]
 
 { #category : #examples }
@@ -1122,6 +1167,44 @@ GtRrWorkerManagerExamples >> runnerWithoutWorkers [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> sessionChangeCancelsWaitingJobs [
+	"When the watchdog finds that the image session changed, it stops starting workers and cancels the jobs waiting for one, with the session changed reason, outside sharedAccess.
+	The example process keeps running: without the cancellation the job would wait forever"
+
+	<gtExample>
+	<return: #GtRrTasksJob>
+	| spawns runner workerManager job terminatedWithinSharedAccess |
+	spawns := OrderedCollection new.
+	terminatedWithinSharedAccess := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 1.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	runner
+		when: GtRrJobTerminatedAnnouncement
+		do: [ :each | terminatedWithinSharedAccess add: runner sharedAccess isOwnerProcess ]
+		for: self.
+	[ runner start.
+	self
+		waitFor: [ runner
+				critical: [ workerManager processes size = 1 and: [ workerManager startingCount = 0 ] ] ]
+		description: 'The watchdog did not start the worker'.
+	job := runner submitJob: self simpleJob.
+	self assert: job state equals: #started.
+	workerManager instVarNamed: #currentSession put: Object new.
+	workerManager signalWatchdog.
+	self
+		waitFor: [ job state = #cancelled ]
+		description: 'The waiting job was not cancelled after the session change'.
+	self assert: workerManager state identicalTo: #sessionIdChanged.
+	self
+		assert: job errorDetails errorMessage
+		equals: 'No worker can run this job: the image session changed, workers are not restarted'.
+	self assert: terminatedWithinSharedAccess asArray equals: #(false) ]
+		ensure: [ runner stop ].
+	^ job
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> sessionChangeWhileStartingTerminatesTheWorker [
 	"A worker process started while the image session changed (the image was saved and restarted) is terminated instead of recorded, as when the worker manager is shut down"
 
@@ -1155,6 +1238,98 @@ GtRrWorkerManagerExamples >> sessionChangeWhileStartingTerminatesTheWorker [
 			self assert: workerManager startingCount equals: 0 ] ]
 		ensure: [ release signal.
 			runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> settingsAreUsed [
+	"A failure window and a failure limit that are set decide when restarts stop, and the failure window describes why.
+	Setting them to nil restores the defaults, the failure limit depends on the pool size again"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager now |
+	workerManager := self workerManagerWithPoolSize: 2.
+	workerManager
+		failureWindow: 1 minute;
+		maxFailures: 2.
+	self assert: workerManager failureWindow equals: 1 minute.
+	self assert: workerManager maxFailures equals: 2.
+	now := DateAndTime now.
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now.	"Within 10 minutes, but not within the 1 minute window: the first failure is forgotten"
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now + 2 minutes.
+	self assert: workerManager failures size equals: 1.
+	self deny: workerManager restartsStopped.	"Two failures reach the limit of 2, the default would be 3"
+	self
+		note: 1
+		exitsOf: workerManager
+		at: now + 2 minutes + 30 seconds.
+	self assert: workerManager restartsStopped.
+	self
+		assert: workerManager restartsStoppedDescription
+		equals: 'worker restarts were stopped after 2 workers exited on their own within 1 minute, before running a task'.
+	workerManager
+		failureWindow: nil;
+		maxFailures: nil.
+	self assert: workerManager failureWindow equals: 10 minutes.
+	self assert: workerManager maxFailures equals: 3.
+	workerManager poolSize: 20.
+	self assert: workerManager maxFailures equals: 10.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> settingsHaveDefaults [
+	"Unless set, the failure window is 10 minutes, the watchdog period 30 seconds, and the failure limit half the pool, at least three workers"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager |
+	workerManager := self workerManagerWithPoolSize: 1.
+	self assert: workerManager failureWindow equals: 10 minutes.
+	self assert: workerManager watchdogPeriod equals: 30 seconds.
+	self assert: workerManager maxFailures equals: 3.
+	workerManager poolSize: 20.
+	self assert: workerManager maxFailures equals: 10.
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> settingsHaveFloors [
+	"A failure limit below 1 is used as 1, so that the restarts don't stop before any worker exited.
+	A watchdog period below 10 milliseconds (here zero, negative, or 500 microseconds, which rounds to 0 milliseconds) is used as 10 milliseconds, so that the watchdog can't busy-loop"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager |
+	workerManager := self workerManagerWithPoolSize: 2.
+	workerManager maxFailures: 0.
+	self assert: workerManager maxFailures equals: 1.
+	workerManager maxFailures: -3.
+	self assert: workerManager maxFailures equals: 1.
+	workerManager remoteRunner
+		critical: [ workerManager checkFailuresAt: DateAndTime now ].
+	self deny: workerManager restartsStopped.
+	self
+		note: 1
+		exitsOf: workerManager
+		at: DateAndTime now.
+	self assert: workerManager restartsStopped.
+	{0 seconds.
+		-1 seconds.
+		Duration nanoSeconds: 500000}
+		do: [ :each | 
+			workerManager watchdogPeriod: each.
+			self assert: workerManager watchdogPeriod equals: 10 milliSeconds.
+			self assert: workerManager watchdogPeriod asMilliSeconds equals: 10 ].
+	workerManager watchdogPeriod: 20 milliSeconds.
+	self assert: workerManager watchdogPeriod equals: 20 milliSeconds.
 	^ workerManager
 ]
 
@@ -1656,6 +1831,34 @@ GtRrWorkerManagerExamples >> watchdogErrorReleasesSharedAccess [
 		ensure: [ logger stop.
 			runner critical: [ workerManager processes remove: bad ifAbsent: [  ] ].
 			runner stop ].
+	^ workerManager
+]
+
+{ #category : #examples }
+GtRrWorkerManagerExamples >> watchdogPeriodIsUsed [
+	"The watchdog wakes up every watchdog period when it isn't signalled.
+	Nothing signals it when the example process exits, so only a short period lets it replace the process within the wait, the default of 30 seconds would not"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| spawns runner workerManager |
+	spawns := OrderedCollection new.
+	runner := self runnerWithExampleProcessesRecordingIn: spawns.
+	runner managerStartupAndShutdown poolSize: 1.
+	workerManager := runner managerStartupAndShutdown workerManager.
+	workerManager watchdogPeriod: 200 milliSeconds.
+	self assert: workerManager watchdogPeriod equals: 200 milliSeconds.
+	[ runner start.
+	self
+		waitFor: [ runner
+				critical: [ workerManager processes size = 1 and: [ workerManager startingCount = 0 ] ] ]
+		description: 'The watchdog did not start the worker'.
+	spawns first second isRunning: false.
+	self
+		waitFor: [ spawns size = 2 ]
+		description: 'The watchdog did not wake up after its period'.
+	self assert: (spawns collect: [ :each | each fourth ]) asSet size equals: 1 ]
+		ensure: [ runner stop ].
 	^ workerManager
 ]
 

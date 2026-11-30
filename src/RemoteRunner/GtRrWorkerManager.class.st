@@ -31,7 +31,10 @@ Class {
 		'watchdogRun',
 		'watchdogActive',
 		'reservations',
-		'announcementMutex'
+		'announcementMutex',
+		'failureWindow',
+		'maxFailures',
+		'watchdogPeriod'
 	],
 	#classVars : [
 		'SharedAccess'
@@ -315,9 +318,18 @@ GtRrWorkerManager >> evaluateDeferred: aBlock [
 
 { #category : #accessing }
 GtRrWorkerManager >> failureWindow [
-	"Worker failures older than this are forgotten"
+	"Answer the duration after which a worker failure is forgotten, 10 minutes unless set, see #failureWindow:"
 
-	^ 10 minutes
+	^ failureWindow ifNil: [ 10 minutes ]
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> failureWindow: aDurationOrNil [
+	"Set the duration after which a worker failure is forgotten, nil for the default, see #failureWindow.
+	A window shorter than the time between worker failures (e.g. the startup time of a worker image) means the restarts never stop: each failure is forgotten before the next one is noted.
+	It applies from the next failure noted"
+
+	failureWindow := aDurationOrNil
 ]
 
 { #category : #accessing }
@@ -345,7 +357,7 @@ GtRrWorkerManager >> forgetWorkers [
 { #category : #private }
 GtRrWorkerManager >> forkWatchdog [
 	"Fork the watchdog process of the current run.
-	It checks the workers when signalled, or every 30 seconds, until #watchdogContinuesFor: answers false.
+	It checks the workers when signalled, or every watchdog period (see #watchdogPeriod), until #watchdogContinuesFor: answers false.
 	Must be called within sharedAccess."
 
 	| run semaphore |
@@ -353,7 +365,7 @@ GtRrWorkerManager >> forkWatchdog [
 	semaphore := watchdogSemaphore.
 	watchdogActive := true.
 	watchDog := [ [ self watchdogContinuesFor: run ]
-			whileTrue: [ semaphore waitTimeoutSeconds: 30.
+			whileTrue: [ semaphore waitTimeoutMilliseconds: self watchdogPeriod asMilliSeconds.
 				self runWatchdogPassFor: run ] ]
 			forkNamed: 'GtRrWorkerManager local watch dog'
 ]
@@ -541,9 +553,19 @@ GtRrWorkerManager >> logTailSize [
 
 { #category : #accessing }
 GtRrWorkerManager >> maxFailures [
-	"Answer the number of workers that may fail within the failure window before restarts are stopped"
+	"Answer the number of workers that may fail within the failure window before restarts are stopped.
+	Unless set (see #maxFailures:), half the pool, at least three workers. It is always at least 1: with 0 the restarts would stop on the first watchdog pass, before any worker exited"
 
-	^ self poolSize // 2 max: 3
+	^ (maxFailures ifNil: [ self poolSize // 2 max: 3 ]) max: 1
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> maxFailures: anIntegerOrNil [
+	"Set the number of workers that may fail within the failure window before restarts are stopped, nil for the default that depends on the pool size, see #maxFailures.
+	A value below 1 (zero or negative) is used as 1, otherwise the restarts would stop on the first watchdog pass, before any worker exited.
+	It applies from the next failure noted"
+
+	maxFailures := anIntegerOrNil
 ]
 
 { #category : #private }
@@ -1150,7 +1172,7 @@ GtRrWorkerManager >> watchDogCheckFor: aRun [
 	"Check for workers that exited, then start the missing workers up to the pool size if appropriate, see #missingWorkerCountReplacing:.
 	Workers that exit on their own before running a task are failures, see #noteExitedProcesses:at:.
 	sharedAccess is held only to decide and record: the worker processes are started, the worker logs read and the announcements made outside it.
-	The pass belongs to the watchdog run aRun: it does nothing if, once within sharedAccess, the receiver no longer runs aRun (e.g. it was shut down while the pass waited for sharedAccess), and stops starting workers as soon as that happens, see #startWorkersReserved:run:. A session change is noted within sharedAccess, and only while aRun is still the current run, so that it can't overwrite a concurrent restart.
+	The pass belongs to the watchdog run aRun: it does nothing if, once within sharedAccess, the receiver no longer runs aRun (e.g. it was shut down while the pass waited for sharedAccess), and stops starting workers as soon as that happens, see #startWorkersReserved:run:. A session change is noted within sharedAccess, and only while aRun is still the current run, so that it can't overwrite a concurrent restart. Then, outside sharedAccess, the jobs that no worker can run are cancelled with the session changed reason, see #noWorkersExpectedReason.
 	The reservation is created before it is filled within sharedAccess, so that however the pass ends (error or termination, even right after sharedAccess is released) the workers it reserved and didn't record stop counting as starting, see #releaseReservation:. The release runs once the unwinding has released sharedAccess, see #cleanUp:.
 	A pass cut short by an error doesn't announce the workers it replaced, see #runWatchdogPassFor:"
 
@@ -1160,6 +1182,8 @@ GtRrWorkerManager >> watchDogCheckFor: aRun [
 		ifFalse: [ self
 				criticalIfRunner: [ (state = #running and: [ watchdogRun = aRun ])
 						ifTrue: [ state := #sessionIdChanged ] ].
+			remoteRunner
+				ifNotNil: [ :aRemoteRunner | aRemoteRunner terminateJobsOnNoWorkers ].
 			^ self ].
 	reservation := OrderedCollection new.
 	decided := false.
@@ -1208,6 +1232,23 @@ GtRrWorkerManager >> watchdogContinuesFor: aRun [
 						and: [ autoRestart or: [ processes notEmpty or: [ pendingStarts > 0 ] ] ] ])
 				or: [ watchdogRun = aRun ifTrue: [ watchdogActive := false ].
 					false ] ]
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> watchdogPeriod [
+	"Answer the longest time the watchdog waits between two passes when it isn't signalled, 30 seconds unless set, see #watchdogPeriod:.
+	It is at least 10 milliseconds: a shorter wait would return at once and the watchdog would busy-loop, taking sharedAccess every pass"
+
+	^ (watchdogPeriod ifNil: [ 30 seconds ]) max: 10 milliSeconds
+]
+
+{ #category : #accessing }
+GtRrWorkerManager >> watchdogPeriod: aDurationOrNil [
+	"Set the longest time the watchdog waits between two passes when it isn't signalled, nil for the default, see #watchdogPeriod.
+	A period shorter than 10 milliseconds (including zero or negative) is used as 10 milliseconds, so that the watchdog can't busy-loop.
+	A running watchdog uses it from its next wait"
+
+	watchdogPeriod := aDurationOrNil
 ]
 
 { #category : #'api - worker' }
