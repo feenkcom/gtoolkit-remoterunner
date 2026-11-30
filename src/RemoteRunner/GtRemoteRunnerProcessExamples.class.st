@@ -325,7 +325,7 @@ GtRemoteRunnerProcessExamples >> retryTaskFirst [
 	self deny: job hasErrors.
 	results := job results collect: #result.
 	self assert: results size equals: 5.
-	self assert: ((results indexOf: #high) between: 2 and: 4).
+	self assert: ((results findFirst: [ :each | each sameContentAs: #high ]) between: 2 and: 4).
 	] ensure: 
 		[ remoteRunner stop ].
 
