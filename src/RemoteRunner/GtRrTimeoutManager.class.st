@@ -12,7 +12,10 @@ Class {
 		'remoteRunner',
 		'contexts',
 		'nextTimeout',
-		'scheduleTask'
+		'scheduleTask',
+		'checkPending',
+		'retryNotBefore',
+		'stopped'
 	],
 	#category : #'RemoteRunner-Runner-State'
 }
@@ -25,25 +28,27 @@ GtRrTimeoutManager class >> remoteRunner: aGtRemoteRunner [
 
 { #category : #adding }
 GtRrTimeoutManager >> addContext: aGtRrContext [
-	"Add the supplied context to the receiver's timeouts and update the check time if required.
-	Must be called within the remoteRunner's sharedAccess"
+	"Monitor the supplied context and update the next check under shared access."
 
-	aGtRrContext contextTimeoutTime ifNil: [ ^ self ].
-	contexts add: aGtRrContext.
-	self updateScheduledTask.
+	remoteRunner
+		critical: [ aGtRrContext contextTimeoutTime
+				ifNotNil: [ contexts add: aGtRrContext.
+					stopped := false.
+					self updateScheduledTask ] ]
 ]
 
 { #category : #private }
 GtRrTimeoutManager >> checkTimeouts [
-	"Check the queue and timeout contexts as required"
-	| forProcessing |
+	"Check the queue and timeout contexts as required."
 
 	remoteRunner isRunning ifFalse: [ ^ self ].
-	contexts ifEmpty: [ ^ self ].
-	forProcessing := self contextsForProcessing.
-	forProcessing do: [ :context |
-			context scheduleTimeoutContext ].
-	self updateScheduledTask.
+	self contextsForProcessing
+		do: [ :context | 
+			[ context scheduleTimeoutContext ]
+				on: Error
+				do: [ :anError | 
+					anError freeze.
+					[ self error: anError printString ] fork ] ]
 ]
 
 { #category : #'private - accessing' }
@@ -77,6 +82,16 @@ GtRrTimeoutManager >> contextsForProcessing [
 	^ readyContexts
 ]
 
+{ #category : #private }
+GtRrTimeoutManager >> finishCheck: aReservation retry: shouldRetry [
+	remoteRunner
+		critical: [ checkPending == aReservation ifFalse: [ ^ self ].
+			checkPending := nil.
+			stopped == true ifTrue: [ ^ self ].
+			shouldRetry ifTrue: [ retryNotBefore := DateAndTime now + 1 second ].
+			self updateScheduledTask ]
+]
+
 { #category : #ui }
 GtRrTimeoutManager >> gtContextsFor: aView [
 	<gtView>
@@ -90,15 +105,18 @@ GtRrTimeoutManager >> gtContextsFor: aView [
 		actionUpdateButton
 ]
 
+{ #category : #private }
+GtRrTimeoutManager >> hasPendingCheck [
+	"Existing managers can have the Boolean idle value from initialization."
+
+	^ checkPending isNotNil and: [ checkPending ~~ false ]
+]
+
 { #category : #initialization }
 GtRrTimeoutManager >> initialize [
-
 	super initialize.
-	contexts := SortedCollection sortBlock: [ :a :b | a contextTimeoutTime < b contextTimeoutTime ].
-	scheduleTask := TaskAtQueueTask
-		valuable: [ self scheduleCheckTimeouts ]
-		at: DateAndTime now + 1 hour
-		entryIdentifier: Object new.
+	contexts := SortedCollection
+			sortBlock: [ :a :b | a contextTimeoutTime < b contextTimeoutTime ]
 ]
 
 { #category : #accessing }
@@ -114,20 +132,49 @@ GtRrTimeoutManager >> remoteRunner: anObject [
 ]
 
 { #category : #private }
-GtRrTimeoutManager >> scheduleCheckTimeouts [
-	"Schedule a timeout check to be run"
-	| promise |
+GtRrTimeoutManager >> removeScheduledTask [
+	"Must be called within the runner's shared access."
 
-	remoteRunner isRunning ifFalse: [ ^ self ].
-	promise := [ self checkTimeouts ] asAsyncForkedFuture 
-		await: (AsyncFutureExecutionConfiguration new 
-			lowPriority;
-			customGroup: #RunnerTimeoutManager).
-	promise 
-		then: [ ]
-		otherwise:  [ :anError |
-			anError freeze.
-			[ self error: anError printString ] fork ]
+	scheduleTask ifNotNil: [ self timerQueue removeTask: scheduleTask ].
+	scheduleTask := nil.
+	nextTimeout := nil
+]
+
+{ #category : #private }
+GtRrTimeoutManager >> reportCheckError: anError [
+	anError freeze.
+	[ self error: anError printString ] fork
+]
+
+{ #category : #private }
+GtRrTimeoutManager >> scheduleCheckTimeouts [
+	self scheduleCheckTimeoutsFor: nil
+]
+
+{ #category : #private }
+GtRrTimeoutManager >> scheduleCheckTimeoutsFor: aTimerTask [
+	"Coalesce requests while one check owns the reservation."
+
+	| reservation |
+	reservation := remoteRunner
+			critical: [ aTimerTask
+					ifNotNil: [ aTimerTask == scheduleTask ifFalse: [ ^ self ].
+						scheduleTask := nil.
+						nextTimeout := nil ].
+				(stopped == true
+					or: [ self hasPendingCheck or: [ remoteRunner isRunning not ] ])
+					ifTrue: [ ^ self ].
+				aTimerTask ifNil: [ self removeScheduledTask ].
+				retryNotBefore := nil.
+				checkPending := Object new ].
+	[ self
+		submitCheck: [ [ self checkTimeouts.
+			self finishCheck: reservation retry: false ]
+				ifCurtailed: [ self finishCheck: reservation retry: true ] ]
+		onError: [ :anError | 
+			self finishCheck: reservation retry: true.
+			self reportCheckError: anError ] ]
+		ifCurtailed: [ self finishCheck: reservation retry: true ]
 ]
 
 { #category : #accessing }
@@ -139,20 +186,53 @@ GtRrTimeoutManager >> size [
 
 { #category : #'start - stop' }
 GtRrTimeoutManager >> stop [
-	"Stop the receiver.
-	The receiver will be automatically restarted if a context is added."
-	
-	TaskAtQueue default removeTask: scheduleTask
+	"Stop scheduling checks until a context is added."
+
+	remoteRunner
+		critical: [ stopped := true.
+			retryNotBefore := nil.
+			self removeScheduledTask ]
+]
+
+{ #category : #private }
+GtRrTimeoutManager >> submitCheck: aBlock onError: anErrorBlock [
+	| promise |
+	promise := aBlock asAsyncForkedFuture
+			await: (AsyncFutureExecutionConfiguration new
+					lowPriority;
+					customGroup: #RunnerTimeoutManager).
+	promise then: [  ] otherwise: anErrorBlock
+]
+
+{ #category : #private }
+GtRrTimeoutManager >> timerQueue [
+	^ TaskAtQueue default
 ]
 
 { #category : #private }
 GtRrTimeoutManager >> updateScheduledTask [
-	"Reschedule the scheduleTask so that it is executed at the appropriate time"
+	"Must be called within the runner's shared access."
 
-	remoteRunner isRunning ifFalse: [ ^ self ].
-	contexts ifEmpty: [ ^ self ].
-	nextTimeout := contexts first contextTimeoutTime.
-	scheduleTask scheduledTime: nextTimeout.
-	TaskAtQueue schedule: scheduleTask.
+	self updateScheduledTaskNoEarlierThan: retryNotBefore
+]
 
+{ #category : #private }
+GtRrTimeoutManager >> updateScheduledTaskNoEarlierThan: aRetryTime [
+	"Must be called within shared access. Preserve the retry floor when contexts are added."
+
+	| timeout task |
+	(stopped == true
+		or: [ self hasPendingCheck
+				or: [ remoteRunner isRunning not or: [ contexts isEmpty ] ] ])
+		ifTrue: [ ^ self ].
+	timeout := contexts first contextTimeoutTime.
+	aRetryTime ifNotNil: [ timeout := timeout max: aRetryTime ].
+	timeout = nextTimeout ifTrue: [ ^ self ].
+	self removeScheduledTask.
+	task := TaskAtQueueTask
+			valuable: [ self scheduleCheckTimeoutsFor: task ]
+			at: timeout.
+	self timerQueue schedule: task.
+	scheduleTask := task.
+	nextTimeout := timeout
 ]
