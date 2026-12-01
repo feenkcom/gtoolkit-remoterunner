@@ -91,6 +91,12 @@ GtRrLocalManagerStartupAndShutdown >> isRunning [
 	^ self workerManager isRunning
 ]
 
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> noWorkersExpectedReason [
+
+	^ self workerManager noWorkersExpectedReason
+]
+
 { #category : #accessing }
 GtRrLocalManagerStartupAndShutdown >> poolSize [
 
@@ -109,6 +115,17 @@ GtRrLocalManagerStartupAndShutdown >> processCount [
 	^ self workerManager processCount
 ]
 
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> registerWorker: aWorkerConnection [
+	self workerManager registerWorker: aWorkerConnection
+]
+
+{ #category : #'startup - shutdown' }
+GtRrLocalManagerStartupAndShutdown >> retryWorkerStartup [
+
+	self workerManager retryWorkerStartup
+]
+
 { #category : #'startup - shutdown' }
 GtRrLocalManagerStartupAndShutdown >> shutdown [ 
 
@@ -125,12 +142,10 @@ GtRrLocalManagerStartupAndShutdown >> signalWatchdog [
 ]
 
 { #category : #'startup - shutdown' }
-GtRrLocalManagerStartupAndShutdown >> startup [ 
-
+GtRrLocalManagerStartupAndShutdown >> startup [
 	self assert: self isRunning not.
-	super startup.
-
-	self workerManager startLocalWorkers.
+	super startup.	"Local workers connect to the runner's port: without one they can't register"
+	remoteRunner port = #none ifFalse: [ self workerManager startLocalWorkers ]
 ]
 
 { #category : #ui }
@@ -140,6 +155,11 @@ GtRrLocalManagerStartupAndShutdown >> summaryAttributes [
 		add: { #Running. self isRunning. self. };
 		add: { #ProcessCount. self processCount. self workerManager. };
 		yourself
+]
+
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> workerAssignedTask: aWorkerConnection [
+	self workerManager workerAssignedTask: aWorkerConnection
 ]
 
 { #category : #accessing }
@@ -164,4 +184,16 @@ GtRrLocalManagerStartupAndShutdown >> workerManager [
  		workerCountCalculator ifNotNil:
  			[ workerManager workerCountCalculator: workerCountCalculator ].
  		workerManager ].
+]
+
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> workerRestartsStopped [
+
+	^ self workerManager restartsStopped
+]
+
+{ #category : #'api - worker' }
+GtRrLocalManagerStartupAndShutdown >> workerStopped: aWorkerConnection [
+
+	self workerManager workerStopped: aWorkerConnection
 ]

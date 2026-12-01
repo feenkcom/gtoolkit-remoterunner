@@ -341,13 +341,14 @@ GtRemoteRunner >> assignTasksToWorkers [
 			[ taskContext
 				workerFuture: workerFuture;
 				markTaskStarted.
+			self noteWorkerAssignedTask: workerFuture connection.
 			self addCurrentlyExecutingTask: taskContext.
 			"Set the task in the workerFuture, this will signal the workerFuture's semaphore, waking up the workerFuture's process"
 			workerFuture taskContext: taskContext.
 			busyWorkers add: workerFuture.
 			timeoutManager addContext: taskContext ] ].
 	busyWorkers do: [ :each |
-		availableWorkers 
+		availableWorkers
 			remove: each
 			ifAbsent: [ StringSignal emit: 'Unable to mark unavailable: ', each printString.
 				self error: 'Unable to mark unavailable' ] ].
@@ -865,6 +866,21 @@ GtRemoteRunner >> nextTaskSerializedForWorkerId: aUidString [
 ]
 
 { #category : #'api - worker' }
+GtRemoteRunner >> noteWorkerAssignedTask: aWorkerConnection [
+	"The receiver assigned a task to the supplied worker.
+	Must be called within sharedAccess."
+
+	managerStartupAndShutdown workerAssignedTask: aWorkerConnection
+]
+
+{ #category : #'api - worker' }
+GtRemoteRunner >> noteWorkerStopped: aWorkerConnection [
+	"The receiver is stopping the supplied worker on purpose"
+
+	managerStartupAndShutdown workerStopped: aWorkerConnection
+]
+
+{ #category : #'api - worker' }
 GtRemoteRunner >> pingAllWorkers [
 	"Ping each of the registered workers.
 	Answer a collection of those that failed"
@@ -1183,6 +1199,13 @@ GtRemoteRunner >> replaceLogger [
 	^ oldLogger.
 ]
 
+{ #category : #'api - runner' }
+GtRemoteRunner >> retryWorkerStartup [
+	"Ask the manager to retry worker startup after its restart budget is exhausted. See #retryWorkerStartup on GtRrWorkerManager for the conditions"
+
+	managerStartupAndShutdown retryWorkerStartup
+]
+
 { #category : #phases }
 GtRemoteRunner >> runJobShutdown [
 	"Perform any actions associated with stopping the job manager"
@@ -1257,11 +1280,12 @@ GtRemoteRunner >> startAnnouncementsNotifier [
 { #category : #private }
 GtRemoteRunner >> startJob: aGtRrJob [
 	"Start the supplied job.
-	Must be called within sharedAccess"
+	Must be called within sharedAccess.
+	The caller cancels it if no worker can run it, outside sharedAccess, see #submitJob:"
 	| context |
 
 	runnerStats incrementJobCount.
-	context := GtRrJobContext new 
+	context := GtRrJobContext new
 		remoteRunner: self;
 		job: aGtRrJob.
 	currentlyExecutingJobs
@@ -1269,14 +1293,14 @@ GtRemoteRunner >> startJob: aGtRrJob [
 		put: context.
 	runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
 	jobStartupAndShutdown startupJob: context.
-	
+
 	self announceAndLog: (GtRrJobStartedAnnouncement job: aGtRrJob).
 	self announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
-		
+
 	self assignTasksToWorkers.
-	
+
 	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
-	self checkJobCompleted: context.
+	self checkJobCompleted: context
 ]
 
 { #category : #'api - logger' }
@@ -1417,9 +1441,10 @@ GtRemoteRunner >> stopWorkerId: workerId reason: aString [
 { #category : #'api - jobs' }
 GtRemoteRunner >> submitJob: aGtRrJob [
 	"Add the supplied job to the queue.
-	Start execution as soon as possible"
+	Start execution as soon as possible, or cancel it if no worker can run it"
 
 	self critical: [ self startJob: aGtRrJob ].
+	self terminateJobsOnNoWorkers.
 	^ aGtRrJob
 ]
 
@@ -1450,7 +1475,8 @@ GtRemoteRunner >> submitSerializedJob: aGtRrJobString [
 
 { #category : #ui }
 GtRemoteRunner >> summaryAttributes [
-	"Answer a collection of key/value attributes that can simply be listed as a summary of the receiver"
+	"Answer a collection of key/value attributes that can simply be listed as a summary of the receiver.
+	The manager answers the restart stop flag without taking sharedAccess"
 
 	^ Array streamContents: [ :stream |
 		stream
@@ -1466,7 +1492,8 @@ GtRemoteRunner >> summaryAttributes [
 			nextPut: { 'Default Task Timeout'. runnerStats defaultTaskTimeout. self. };
 			nextPut: { #Port. port. server. };
 			nextPut: { #Logging. log isNotNil. log. };
-			nextPut: { 'Shared Access Waiting'. runnerStats sharedAccessWaiting. sharedAccess. } ]
+			nextPut: { 'Shared Access Waiting'. runnerStats sharedAccessWaiting. sharedAccess. };
+			nextPut: { 'Worker restarts stopped'. self workerRestartsStopped. managerStartupAndShutdown. } ]
 ]
 
 { #category : #printing }
@@ -1615,40 +1642,53 @@ GtRemoteRunner >> terminateJob: aGtRrJob [
 { #category : #'api - jobs' }
 GtRemoteRunner >> terminateJobId: aJobId [
 	"Terminate the specified job.
-	If it has been started, it will be marked completed with errors."
+	If it has been started, it will be marked completed with errors.
+	Answer nil if the job is no longer running."
 	<return: #GtRrJob>
 	| jobContext |
 
 	self critical:
-		[ jobContext := currentlyExecutingJobs 
-			at: aJobId 
-			ifPresent: [ :aJobContext | 
+		[ jobContext := currentlyExecutingJobs
+			at: aJobId
+			ifPresent: [ :aJobContext |
 				currentlyExecutingJobs removeKey: aJobId.
 				aJobContext ]
 			ifAbsent: [ ].
 		runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
 		self emptyQueuesFor: aJobId.
-		jobContext ifNotNil: 
+		jobContext ifNotNil:
 			[ jobContext terminateJob.
 			jobStartupAndShutdown shutdownJob: jobContext ] ].
 
+	jobContext ifNil: [ ^ nil ].
 	self announceAndLog: (GtRrJobTerminatedAnnouncement job: jobContext job).
 	^ jobContext job
-
 ]
 
 { #category : #private }
 GtRemoteRunner >> terminateJobsOnNoWorkers [
-	"If managerStartupAndShutdown and jobStartupAndShutdown allow, and there are no workers,
-	terminate any jobs that are running (as no workers are expected in future)"
+	"Terminate the running jobs if no worker will be able to run them,
+	see GtRrManagerStartupAndShutdown>>noWorkersExpectedReason.
+	A job that already has error details keeps them, it is still terminated. The details created here carry no trace: the stack of the caller (often the watchdog) tells the user nothing.
+	The jobs are selected and marked terminating within sharedAccess, so that a concurrent call skips them.
+	They are terminated outside it, so that their terminated announcements are too, as in #terminateJobId:"
 
-	(managerStartupAndShutdown shouldTerminateJobsOnNoWorkers and:
-		[ jobStartupAndShutdown shouldTerminateJobsOnNoWorkers ]) ifFalse:
-			[ ^ self ].
-	self critical:
-		[ registeredWorkers ifEmpty:
-			[ currentlyExecutingJobs do: [ :each |
-				self terminateJob: each ] ] ].
+	| jobContexts |
+	jobContexts := self
+			critical: [ managerStartupAndShutdown noWorkersExpectedReason
+					ifNil: [ #() ]
+					ifNotNil: [ :reason | 
+						(currentlyExecutingJobs values
+							reject: [ :each | each job isFinished or: [ each job isTerminating ] ])
+							do: [ :each | 
+								each job errorDetails
+									ifNil: [ each job
+											errorDetails: (GtRrErrorDetails new
+													errorMessage: reason;
+													yourself) ].
+								each job markJobTerminating ];
+							yourself ] ].
+	jobContexts do: [ :each | self terminateJobId: each jobId ]
 ]
 
 { #category : #private }
@@ -1698,13 +1738,14 @@ GtRemoteRunner >> unregisterWorkerId: aUidString reason: aString [
 			self privateTaskFailed: taskContext taskContextId
 				workerId: aUidString
 				executionData: (GtRrWorkerExecutionData new errorDetails: errorDetails)].
-		self removeQueuedTasksForWorkerId: aUidString. 
-		"self terminateJobsOnNoWorkers" ].
+		self removeQueuedTasksForWorkerId: aUidString ].
 	workerConnection
 		ifNotNil: 
 			[self announceAndLog: ((GtRrWorkerUnregisteredAnnouncement new)
 						worker: workerConnection;
-						reason: aString)]
+						reason: aString)].
+	"Without automatic restart, the watchdog may have stopped before the last worker unregisters"
+	self terminateJobsOnNoWorkers
 ]
 
 { #category : #'announcer - subscription' }
@@ -1802,6 +1843,13 @@ GtRemoteRunner >> workerConnectionStrategyId [
 	Use the default strategy."
 	
 	^ nil
+]
+
+{ #category : #'api - runner' }
+GtRemoteRunner >> workerRestartsStopped [
+	"Answer a boolean indicating whether the receiver's manager stopped restarting workers that kept failing, see #retryWorkerStartup"
+
+	^ managerStartupAndShutdown workerRestartsStopped
 ]
 
 { #category : #accessing }

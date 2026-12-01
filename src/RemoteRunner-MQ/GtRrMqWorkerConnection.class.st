@@ -192,7 +192,7 @@ GtRrMqWorkerConnection >> stop [
 
 { #category : #'start-stop' }
 GtRrMqWorkerConnection >> stopWithReason: aString [
-
+	self remoteRunner noteWorkerStopped: self.
 	remoteRunner server stopWorker: self workerId.
 	self remoteRunner unregisterWorkerId: self workerId reason: aString
 ]

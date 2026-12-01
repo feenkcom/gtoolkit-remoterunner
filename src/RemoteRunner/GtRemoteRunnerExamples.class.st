@@ -638,6 +638,18 @@ GtRemoteRunnerExamples >> terminateStartedJobWithoutControlChannel [
 ]
 
 { #category : #examples }
+GtRemoteRunnerExamples >> terminateUnknownJob [
+	"Terminating a job that isn't running (finished, already terminated, or unknown) answers nil instead of failing"
+
+	<gtExample>
+	<return: #GtRemoteRunner>
+	| runner |
+	runner := GtRemoteRunner new.
+	self assert: (runner terminateJobId: 'GtRrNoSuchJob') isNil.
+	^ runner
+]
+
+{ #category : #examples }
 GtRemoteRunnerExamples >> timeoutJob [
 	"Demonstrate terminating a job due to it timing out"
 

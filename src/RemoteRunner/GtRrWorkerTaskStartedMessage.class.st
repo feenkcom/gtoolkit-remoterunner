@@ -22,25 +22,31 @@ GtRrWorkerTaskStartedMessage >> jobId: anObject [
 { #category : #'as yet unclassified' }
 GtRrWorkerTaskStartedMessage >> processMq: mqMessage processor: aGtRrProcessor for: anOwner [
 	"Process the receiver.
-	If the task is no longer considered executing or the registered worker can't be found the worker has probably died, don't start the task."
+	MQ workers take tasks from the queue. Record the assignment for a registered worker even if the task context has gone.
+	Attach the connection and start monitoring when both the task context and worker are present.
+	Ignore a missing context if the task has already finished."
 	| remoteRunner |
 
 	remoteRunner := anOwner remoteRunner.
 	remoteRunner markTaskStarted: taskContextId.
 	remoteRunner critical:
-		[ remoteRunner currentlyExecutingTasks at: taskContextId 
-			ifPresent: [ :taskContext | 
-				remoteRunner registeredWorkers at: workerId 
+		[ remoteRunner registeredWorkers at: workerId
+			ifPresent: [ :worker | remoteRunner noteWorkerAssignedTask: worker ]
+			ifAbsent: [ ].
+		remoteRunner currentlyExecutingTasks at: taskContextId
+			ifPresent: [ :taskContext |
+				remoteRunner registeredWorkers at: workerId
 					ifPresent: [ :worker |
 						remoteRunner timeoutManager addContext: taskContext.
 						taskContext workerConnection: worker ]
 					ifAbsent: [ ] ]
-			ifAbsent: 
-				[ "Ignore if the task has already finished"
+			ifAbsent:
+				[
+				"Ignore if the task has already finished"
 				(remoteRunner critical:
-					[ (remoteRunner currentlyExecutingJobs anySatisfy:
+					[ remoteRunner currentlyExecutingJobs anySatisfy:
 						[ :job | job results anySatisfy:
-							[ :task | task taskId = taskId ] ]) ]) ifFalse:
+							[ :task | task taskId = taskId ] ] ]) ifFalse:
 								[ GtRrMqTaskMissingSignal new
 									taskContextId: taskContextId;
 									taskId: taskId;
