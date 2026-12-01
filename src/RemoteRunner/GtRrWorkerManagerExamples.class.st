@@ -108,7 +108,8 @@ GtRrWorkerManagerExamples >> concurrentAnnouncementsKeepTheirOrder [
 	[ runner
 		critical: [ workerManager
 				defer: [ | deadline |
-					made add: 1.	"Another process decides an announcement and makes the pending ones while this one is still making them"
+					made add: 1.
+					"Another process decides an announcement and makes the pending ones while this one is still making them"
 					other := [ runner critical: [ workerManager defer: [ made add: 3 ] ].
 						workerManager announcePending ]
 							forkNamed: 'GtRrWorkerManagerExamples other announcer'.
@@ -311,8 +312,7 @@ GtRrWorkerManagerExamples >> failuresAtTheWindowBoundary [
 	window := 10 minutes.
 	atBoundary := now - window -> '1'.
 	older := now - window - (Duration milliSeconds: 1) -> '2'.
-	failures := {atBoundary.
-			older}.
+	failures := { atBoundary. older }.
 	self
 		assert: (workerManager
 				failuresCountedIn: failures
@@ -420,7 +420,8 @@ GtRrWorkerManagerExamples >> growthStartIsNotCreditedToATaskedExit [
 	self
 		waitFor: [ runner
 				critical: [ workerManager processes size = 1 and: [ workerManager startingCount = 0 ] ] ]
-		description: 'The watchdog did not start the worker'.	"The watchdog can't start its pass while the example owns sharedAccess"
+		description: 'The watchdog did not start the worker'.
+	"The watchdog can't start its pass while the example owns sharedAccess"
 	runner
 		critical: [ runner
 				noteWorkerAssignedTask: (self connectionWithWorkerIndex: spawns first first).
@@ -651,7 +652,8 @@ GtRrWorkerManagerExamples >> passWaitingDuringRestartLeavesTheNewRunItsPool [
 	[ runner start.
 	runner
 		critical: [ pass := [ workerManager watchDogCheck ]
-					forkNamed: 'GtRrWorkerManagerExamples previous run pass'.	"The only semaphore the pass can wait on is sharedAccess's, a ready list isn't a Semaphore"
+					forkNamed: 'GtRrWorkerManagerExamples previous run pass'.
+			"The only semaphore the pass can wait on is sharedAccess's, a ready list isn't a Semaphore"
 			self
 				waitFor: [ pass suspendingList isKindOf: Semaphore ]
 				description: 'The watchdog pass did not wait for sharedAccess'.
@@ -688,7 +690,8 @@ GtRrWorkerManagerExamples >> passWaitingDuringShutdownStartsNothing [
 	[ runner start.
 	runner
 		critical: [ pass := [ workerManager watchDogCheck ]
-					forkNamed: 'GtRrWorkerManagerExamples watchdog pass'.	"The only semaphore the pass can wait on is sharedAccess's, a ready list isn't a Semaphore"
+					forkNamed: 'GtRrWorkerManagerExamples watchdog pass'.
+			"The only semaphore the pass can wait on is sharedAccess's, a ready list isn't a Semaphore"
 			self
 				waitFor: [ pass suspendingList isKindOf: Semaphore ]
 				description: 'The watchdog pass did not wait for sharedAccess'.
@@ -773,7 +776,8 @@ GtRrWorkerManagerExamples >> poolGrowthThenShrinkBeforeThePass [
 	spawns := OrderedCollection new.
 	runner := self runnerWithExampleProcessesRecordingIn: spawns.
 	workerManager := runner managerStartupAndShutdown workerManager.
-	[ runner start.	"The watchdog can't start its pass while the example owns sharedAccess"
+	[ runner start.
+	"The watchdog can't start its pass while the example owns sharedAccess"
 	runner
 		critical: [ runner managerStartupAndShutdown poolSize: 2.
 			runner managerStartupAndShutdown poolSize: 1.
@@ -804,7 +808,8 @@ GtRrWorkerManagerExamples >> poolGrowthThenShrinkWithoutAutoRestart [
 	self
 		waitFor: [ runner
 				critical: [ workerManager processes size = 1 and: [ workerManager startingCount = 0 ] ] ]
-		description: 'The watchdog did not start the worker'.	"The watchdog can't start its pass while the example owns sharedAccess"
+		description: 'The watchdog did not start the worker'.
+	"The watchdog can't start its pass while the example owns sharedAccess"
 	runner
 		critical: [ runner managerStartupAndShutdown poolSize: 3.
 			runner managerStartupAndShutdown poolSize: 2.
@@ -920,7 +925,8 @@ GtRrWorkerManagerExamples >> poolShrinkStopsIdleWorkersOnly [
 	runner managerStartupAndShutdown poolSize: 1.
 	self assert: runner registeredWorkers size equals: 1.
 	remainingIndex := runner registeredWorkers anyOne attributes
-			at: #gtRrWorkerIndex.	"The process of the stopped worker exits"
+			at: #gtRrWorkerIndex.
+	"The process of the stopped worker exits"
 	(spawns detect: [ :each | each first ~= remainingIndex ]) second
 		isRunning: false.
 	workerManager watchDogCheck.
@@ -1106,7 +1112,8 @@ GtRrWorkerManagerExamples >> restartWhileAnOldRunStartsAWorkerKeepsThePool [
 	self
 		deny: (blocked waitTimeoutSeconds: 10)
 		description: 'The watchdog did not start a worker'.
-	blockedProcess := spawns first.	"Restart while the watchdog of the first run is starting a worker"
+	blockedProcess := spawns first.
+	"Restart while the watchdog of the first run is starting a worker"
 	workerManager
 		shutdownLocalWorkers;
 		startLocalWorkers.
@@ -1270,7 +1277,8 @@ GtRrWorkerManagerExamples >> restartsStopWhenWorkersCannotStart [
 		when: GtRrWorkerRestartsStoppedAnnouncement
 		do: [ :each | stopped signal ]
 		for: self.
-	job := self simpleJob.	"A terminated job announces its completion, its state is #cancelled"
+	job := self simpleJob.
+	"A terminated job announces its completion, its state is #cancelled"
 	job
 		when: GtRrJobCompletedAnnouncement
 		do: [ :each | ended signal ]
@@ -1622,13 +1630,15 @@ GtRrWorkerManagerExamples >> settingsAreUsed [
 	self
 		note: 1
 		exitsOf: workerManager
-		at: now.	"Within 10 minutes, but not within the 1 minute window: the first failure is forgotten"
+		at: now.
+	"Within 10 minutes, but not within the 1 minute window: the first failure is forgotten"
 	self
 		note: 1
 		exitsOf: workerManager
 		at: now + 2 minutes.
 	self assert: workerManager failures size equals: 1.
-	self deny: workerManager restartsStopped.	"Two failures reach the limit of 2, the default would be 3"
+	self deny: workerManager restartsStopped.
+	"Two failures reach the limit of 2, the default would be 3"
 	self
 		note: 1
 		exitsOf: workerManager
@@ -1777,7 +1787,8 @@ GtRrWorkerManagerExamples >> startedWorkerIsRecordedBeforeTheNextStarts [
 	self
 		waitFor: [ runner
 				critical: [ workerManager processes size = 2 and: [ workerManager startingCount = 0 ] ] ]
-		description: 'The watchdog did not record the second worker'.	"The first worker exits after being assigned a task: it is replaced, it is not a failure"
+		description: 'The watchdog did not record the second worker'.
+	"The first worker exits after being assigned a task: it is replaced, it is not a failure"
 	first value isRunning: false.
 	workerManager watchDogCheck.
 	self assert: workerManager failures isEmpty.
@@ -1968,7 +1979,8 @@ GtRrWorkerManagerExamples >> taskedWorkerExitIsNotAFailure [
 			runner
 				noteWorkerAssignedTask: (GtRrWorkerConnection new
 						attributes: GtStringContentDictionary new;
-						yourself).	"The connection without a worker index records nothing"
+						yourself).
+			"The connection without a worker index records nothing"
 			self assert: workerManager taskedWorkerIndices asArray equals: #('1').
 			self assert: workerManager stoppedWorkerIndices isEmpty.
 			self assert: (workerManager isReplacedOnExit: process).
@@ -1976,7 +1988,8 @@ GtRrWorkerManagerExamples >> taskedWorkerExitIsNotAFailure [
 					noteExitedProcesses: {process}
 					at: DateAndTime now ].
 	self assert: replaceable asArray equals: {process}.
-	self assert: workerManager failures isEmpty.	"The worker index is forgotten with its process"
+	self assert: workerManager failures isEmpty.
+	"The worker index is forgotten with its process"
 	self assert: (runner critical: [ workerManager taskedWorkerIndices ]) isEmpty.
 	self deny: (runner critical: [ workerManager isReplacedOnExit: process ]).
 	^ workerManager
@@ -2162,8 +2175,7 @@ GtRrWorkerManagerExamples >> untaskedWorkerExitsStopRestartsByTheWatchdog [
 			self assert: stopped size equals: 1.
 			self
 				assert: (workerManager failures collect: #value) asArray
-				equals: {spawns first first.
-						spawns second first}.
+				equals: { spawns first first. spawns second first }.
 			self assert: replaced first newProcess identicalTo: spawns second second.
 			self assert: replaced last newProcess isNil.
 			self
@@ -2273,7 +2285,8 @@ GtRrWorkerManagerExamples >> watchdogErrorReleasesSharedAccess [
 				(each exception isKindOf: MessageNotUnderstood)
 					and: [ each exception receiver == bad ] ] ].
 	[ logger startFor: GtRrWorkerManagerWatchdogErrorSignal.
-	runner start.	"An object that doesn't understand #isRunning makes the next pass fail"
+	runner start.
+	"An object that doesn't understand #isRunning makes the next pass fail"
 	runner critical: [ workerManager processes add: bad ].
 	workerManager signalWatchdog.
 	self
@@ -2283,7 +2296,8 @@ GtRrWorkerManagerExamples >> watchdogErrorReleasesSharedAccess [
 	[ runner critical: [ acquired signal ] ] fork.
 	self
 		deny: (acquired waitTimeoutSeconds: 5)
-		description: 'The failed watchdog pass left sharedAccess owned'.	"The next pass runs"
+		description: 'The failed watchdog pass left sharedAccess owned'.
+	"The next pass runs"
 	exited := (self exitedProcesses: 1) first.
 	runner
 		critical: [ workerManager processes
@@ -2369,7 +2383,8 @@ GtRrWorkerManagerExamples >> watchdogTerminatedBeforeRecordingTerminatesTheWorke
 						and: [ watchdog suspendingList ~~ release ] ]
 				description: 'The watchdog did not wait for sharedAccess to record the worker'.
 			terminator := [ watchdog terminate ]
-					forkNamed: 'GtRrWorkerManagerExamples watchdog terminator'.	"The terminator waits on a semaphore once the watchdog is unwinding"
+					forkNamed: 'GtRrWorkerManagerExamples watchdog terminator'.
+			"The terminator waits on a semaphore once the watchdog is unwinding"
 			self
 				waitFor: [ terminator suspendingList isKindOf: Semaphore ]
 				description: 'The watchdog termination did not start' ].

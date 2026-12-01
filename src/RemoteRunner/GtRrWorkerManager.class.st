@@ -1,3 +1,10 @@
+"
+I manage the runner's pool of local worker processes. The watchdog reserves worker indices and records process state within sharedAccess. It starts processes, reads worker logs, and makes deferred announcements outside sharedAccess.
+
+With automatic restart on, I stop replacing failed workers when the failures in {{gtMethod:GtRrWorkerManager>>failureWindow}} reach {{gtMethod:GtRrWorkerManager>>maxFailures}}. A failed spawn or an unplanned exit before a worker is first assigned a task counts as a failure. The watchdog can still replace workers that the runner stopped deliberately or that it assigned a task, up to the pool size. The task retry strategy handles a worker that exits while running a task. {{gtMethod:GtRrWorkerManager>>retryWorkerStartup}} clears the recorded failures, resets the restart stop flag, and wakes the watchdog only when the manager is running and restarts have stopped. Automatic restart must still be enabled to replace failed workers.
+
+The Restarts view ({{gtMethod:GtRrWorkerManager>>gtRestartsFor:}}) shows the budget and offers a Retry worker startup button. The Failures view ({{gtMethod:GtRrWorkerManager>>gtFailuresFor:}}) shows the failures counted against the budget and opens a worker's log when available.
+"
 Class {
 	#name : #GtRrWorkerManager,
 	#superclass : #Object,
@@ -93,7 +100,7 @@ GtRrWorkerManager >> addVmArguments: aCollection [
 { #category : #private }
 GtRrWorkerManager >> announcePending [
 	"Make the announcements decided within sharedAccess, in the order they were decided, see #defer:.
-	Draining and making them is serialised by announcementMutex, so that concurrent callers keep the order. The lock order is announcementMutex, then sharedAccess (taken briefly to drain): called within sharedAccess, the announcements are left pending for the next call outside it. Called from an announcement being made, they are made by the outer call, after the current ones.
+	Draining and making them is serialized by announcementMutex, so that concurrent callers keep the order. The lock order is announcementMutex, then sharedAccess (taken briefly to drain): called within sharedAccess, the announcements are left pending for the next call outside it. Called from an announcement being made, they are made by the outer call, after the current ones.
 	The handlers run while announcementMutex is held: a handler that blocks (or waits for another announcement's handler) stalls the other callers, the watchdog included. This is accepted, handlers are expected to fork anything long or blocking, so it is rare.
 	If the caller is terminated while it makes a drained batch, the rest of that batch is lost. This is accepted.
 	An error in one announcement doesn't prevent the others, see #evaluateDeferred:.
@@ -125,14 +132,14 @@ GtRrWorkerManager >> autoRestart: anObject [
 
 { #category : #testing }
 GtRrWorkerManager >> canReplaceStoppedWorkers [
-	"Answer a boolean indicating whether the watchdog may replace workers that the runner stopped on purpose"
+	"Answer a boolean indicating whether the watchdog may replace workers that the runner stopped deliberately or assigned a task, even after the restart budget is exhausted"
 
 	^ autoRestart and: [ state ~= #sessionIdChanged ]
 ]
 
 { #category : #testing }
 GtRrWorkerManager >> canStartWorkers [
-	"Answer a boolean indicating whether the watchdog may start workers to replace those that failed"
+	"Answer a boolean indicating whether the watchdog may replace failed workers. Automatic restart must be available and the restart budget must have room"
 
 	^ self canReplaceStoppedWorkers and: [ restartsStopped not ]
 ]
@@ -249,8 +256,8 @@ GtRrWorkerManager >> deferAnnouncement: anAnnouncement [
 { #category : #private }
 GtRrWorkerManager >> deferReplacementsOf: exitedProcesses by: replacedProcesses with: newProcesses [
 	"Announce, at the next #announcePending, a GtRrWorkerReplacedAnnouncement for each of the exited processes.
-	The new processes are credited in order to the exits they replace, replacedProcesses (those of exitedProcesses that may be replaced, in the same order); the other exits are credited nil.
-	With automatic restart all exits may be replaced, so when the pool shrinks a start may be credited to an exit stopped on purpose rather than to a failed exit of the same pass. The counts are right, this is accepted.
+	Each new process is paired with an exit in replacedProcesses, in order. The new process is nil for any exit without a replacement.
+	With automatic restart all exits may be replaced while the restart budget permits, so when the pool shrinks a start may be credited to an exit stopped on purpose rather than to a failed exit of the same pass. The counts are right, this is accepted.
 	Must be called within sharedAccess."
 
 	| replacements |
@@ -347,7 +354,8 @@ GtRrWorkerManager >> failureWindow: aDurationOrNil [
 
 { #category : #accessing }
 GtRrWorkerManager >> failures [
-	"Answer the recent worker failures, associations of the exit time and the worker index"
+	"Answer the recorded worker failures as time -> worker index associations. A failed spawn has a nil index.
+	While restarts are enabled, old entries remain until another failure check prunes them. Once restarts stop, the failures are kept to explain the stop"
 
 	^ failures
 ]
@@ -355,7 +363,7 @@ GtRrWorkerManager >> failures [
 { #category : #private }
 GtRrWorkerManager >> failuresCountedIn: aCollection restartsStopped: aBoolean window: aDuration at: aDateAndTime [
 	"Answer the failures of aCollection that count against the restart budget at aDateAndTime.
-	While the restarts are not stopped, only the failures within the failure window count: the failures are pruned only when a worker exits, see #checkFailuresAt:, whose test is used here.
+	While the restarts are not stopped, only the failures within the failure window count: the recorded failures are pruned during a failure check, see #checkFailuresAt:, which uses the same window test.
 	Once the restarts are stopped the failures are frozen, they describe why, see #addFailure:, so they all count.
 	Must be called outside sharedAccess, on a copy of the failures"
 
@@ -381,7 +389,7 @@ GtRrWorkerManager >> forgetWorkers [
 { #category : #private }
 GtRrWorkerManager >> forkWatchdog [
 	"Fork the watchdog process of the current run.
-	It checks the workers when signalled, or every watchdog period (see #watchdogPeriod), until #watchdogContinuesFor: answers false.
+	It checks the workers when signaled, or every watchdog period (see #watchdogPeriod), until #watchdogContinuesFor: answers false.
 	Must be called within sharedAccess."
 
 	| run semaphore |
@@ -407,7 +415,7 @@ GtRrWorkerManager >> gtCommandLineFor: aView [
 { #category : #ui }
 GtRrWorkerManager >> gtFailuresFor: aView [
 	"Show the worker failures that count against the restart budget, copied within sharedAccess, see #failuresCountedIn:restartsStopped:window:at:. While the restarts are not stopped, older failures are not shown, so that the list matches the count of #restartsAttributes.
-	The items are pairs of a failure and its age, both computed with the same time per refresh, so that equal exit times show equal ages. The age is rounded to the second, and is never negative.
+	The items are pairs of a failure and its age, both computed with the same time per refresh, so that equal exit times show equal ages. The age is rounded to the nearest second and is never negative.
 	A failure sends the log file of its worker if it already exists, see #existingLogFileForIndex:, otherwise the failure itself.
 	The view updates on every runner announcement, see #gtRestartsFor:"
 
@@ -451,7 +459,7 @@ GtRrWorkerManager >> gtProcessesFor: aView [
 GtRrWorkerManager >> gtRestartsFor: aView [
 	"Show the worker restart budget, see #restartsAttributes.
 	The view updates on every runner announcement, as the runner summary does: a failed start announces only a status message, and the restarts stopped and resumed announcements are not worker announcements. A manager without a runner has no announcer, the view then updates through its update button only.
-	The retry button is always shown: a Phlow button action has no enabled state and the toolbar isn't rebuilt when the items update. It informs what it did, see #retryWorkerStartupFromView"
+	The retry button is always shown: a Phlow button action has no enabled state and the toolbar isn't rebuilt when the items update. It reports the outcome, see #retryWorkerStartupFromView."
 
 	<gtView>
 	^ aView columnedList
@@ -505,7 +513,8 @@ GtRrWorkerManager >> initialize [
 	super initialize.
 	workerIndex := 0.
 	autoRestart := true.
-	changesSync := true.	"The LanguageLinkSettings are used to determine the executable, image and working directory"
+	changesSync := true.
+	"The LanguageLinkSettings are used to determine the executable, image and working directory"
 	settings := LanguageLinkSettings pharoDefaultSettings.
 	workerCountCalculator := GtRrWorkerCountCalculator new.
 	processes := OrderedCollection new.
@@ -547,7 +556,8 @@ GtRrWorkerManager >> isKnownWorkerIndex: aString [
 
 { #category : #private }
 GtRrWorkerManager >> isReplacedOnExit: aProcess [
-	"Answer a boolean indicating whether the watchdog will replace aProcess when it sees it exited, i.e. the runner stopped it on purpose or assigned it a task"
+	"Answer a boolean indicating whether aProcess is eligible for replacement even after the restart budget is exhausted.
+	Automatic restart must be available, and the runner must have stopped the worker deliberately or assigned it a task"
 
 	| index |
 	index := processIndices at: aProcess ifAbsent: [ ^ false ].
@@ -675,7 +685,7 @@ GtRrWorkerManager >> newRestartsStoppedAnnouncement [
 
 { #category : #private }
 GtRrWorkerManager >> newWorkerLocalProcessArgumentsFor: someSettings [
-	"Answer the command line arguments of the last worker started, see #newWorkerLocalProcessArgumentsFor:index:"
+	"Answer the command line arguments for the most recently reserved worker index, see #newWorkerLocalProcessArgumentsFor:index:"
 
 	^ self
 		newWorkerLocalProcessArgumentsFor: someSettings
@@ -790,7 +800,7 @@ GtRrWorkerManager >> noteExitedProcesses: aCollection at: aDateAndTime [
 	"Classify the exited processes:
 	- stopped by the runner on purpose: replaced;
 	- assigned a task: replaced, not a failure, the task retry strategy handles a worker that exits while running a task;
-	- otherwise, i.e. exited on its own before running a task: a failure, see #checkFailuresAt:.
+	- otherwise, i.e. exited on its own before its first task assignment: a failure, see #checkFailuresAt:.
 	Answer the processes to replace.
 	Must be called within sharedAccess."
 
@@ -996,57 +1006,39 @@ GtRrWorkerManager >> restartsAttributes [
 	The last failed worker sends its log file only if it already exists, see #existingLogFileForIndex:, otherwise the failures"
 
 	| stopped automatic failuresCopy window tasked stoppedIndices starting pending lastIndex limit counted |
-	self
-		criticalIfRunner: [ stopped := restartsStopped.
-			automatic := autoRestart.
-			failuresCopy := failures copy.
-			window := self failureWindow.
-			tasked := taskedWorkerIndices asArray.
-			stoppedIndices := stoppedWorkerIndices asArray.
-			starting := self startingCount.
-			pending := pendingStarts.
-			lastIndex := self lastFailedWorkerIndex ].
+	self criticalIfRunner: [
+		stopped := restartsStopped.
+		automatic := autoRestart.
+		failuresCopy := failures copy.
+		window := self failureWindow.
+		tasked := taskedWorkerIndices asArray.
+		stoppedIndices := stoppedWorkerIndices asArray.
+		starting := self startingCount.
+		pending := pendingStarts.
+		lastIndex := self lastFailedWorkerIndex ].
 	limit := self maxFailures.
 	tasked := self sortedIndices: tasked.
 	stoppedIndices := self sortedIndices: stoppedIndices.
 	counted := self
-			failuresCountedIn: failuresCopy
-			restartsStopped: stopped
-			window: window
-			at: DateAndTime now.
-	^ {{'Restarts stopped'.
-			stopped.
-			self}.
-		{'Auto restart'.
-			automatic.
-			self}.
-		{'Failures'.
-			'{1} / {2} within {3}'
-				format: {counted size.
-						limit.
-						window humanReadablePrintString}.
-			counted}.
-		{'Max failures'.
-			limit.
-			self}.
-		{'Failure window'.
-			window humanReadablePrintString.
-			window}.
-		{'Tasked workers'.
-			(', ' join: tasked) ifEmpty: [ '-' ].
-			tasked}.
-		{'Stopped workers'.
-			(', ' join: stoppedIndices) ifEmpty: [ '-' ].
-			stoppedIndices}.
-		{'Starting'.
-			starting.
-			self}.
-		{'Pending starts'.
-			pending.
-			self}.
-		{'Last failed worker'.
+		failuresCountedIn: failuresCopy
+		restartsStopped: stopped
+		window: window
+		at: DateAndTime now.
+	^ {
+		{ 'Restarts stopped'. stopped. self }.
+		{ 'Auto restart'. automatic. self }.
+		{ 'Failures'.
+			'{1} / {2} within {3}' format: { counted size. limit. window humanReadablePrintString }.
+			counted }.
+		{ 'Max failures'. limit. self }.
+		{ 'Failure window'. window humanReadablePrintString. window }.
+		{ 'Tasked workers'. (', ' join: tasked) ifEmpty: [ '-' ]. tasked }.
+		{ 'Stopped workers'. (', ' join: stoppedIndices) ifEmpty: [ '-' ]. stoppedIndices }.
+		{ 'Starting'. starting. self }.
+		{ 'Pending starts'. pending. self }.
+		{ 'Last failed worker'.
 			lastIndex ifNil: [ '-' ].
-			(self existingLogFileForIndex: lastIndex) ifNil: [ failuresCopy ]}}
+			(self existingLogFileForIndex: lastIndex) ifNil: [ failuresCopy ] } }
 ]
 
 { #category : #testing }
@@ -1071,8 +1063,8 @@ GtRrWorkerManager >> restartsStoppedDescription [
 
 { #category : #'start-stop' }
 GtRrWorkerManager >> retryWorkerStartup [
-	"Forget the worker failures and let the watchdog start workers up to the pool size again.
-	Do nothing unless the restarts were stopped and the receiver is running (not stopped, same image session)"
+	"If the receiver is running and restarts have stopped, clear the recorded failures, reset the restart stop flag, announce that restarts have resumed, and wake the watchdog.
+	Automatic restart must still be enabled to replace failed workers"
 
 	remoteRunner
 		critical: [ (restartsStopped and: [ self isRunning ])
@@ -1132,7 +1124,7 @@ GtRrWorkerManager >> shutdown [
 GtRrWorkerManager >> shutdownLocalWorkers [
 	"Stop the watchdog and terminate the worker processes.
 	Within sharedAccess, so that the watchdog can't record workers that would be left running.
-	The watchdog isn't terminated, it might be starting workers: it terminates them itself, see #recordStartedProcess:index:reservation:run:, then ends.
+	The watchdog finishes its current pass before exiting. It discards any processes started after the run stopped, see #recordStartedProcess:index:reservation:run:.
 	Never terminate the watchdog from a process that owns sharedAccess: the terminating process waits for the watchdog's unwind blocks, which need sharedAccess, so it would deadlock"
 
 	self
@@ -1143,7 +1135,8 @@ GtRrWorkerManager >> shutdownLocalWorkers [
 			processIndices removeAll.
 			stoppedWorkerIndices removeAll.
 			taskedWorkerIndices removeAll.
-			pendingStarts := 0 ].	"Let a waiting watchdog end now"
+			pendingStarts := 0 ].
+	"Let a waiting watchdog end now"
 	self signalWatchdog
 ]
 
@@ -1213,7 +1206,8 @@ GtRrWorkerManager >> startWorkersReserved: aReservation run: aRun [
 	[ [ position < indices size and: [ error isNil ] ]
 		whileTrue: [ | index |
 			position := position + 1.
-			index := indices at: position.	"Pharo writes a number of files during startup.
+			index := indices at: position.
+			"Pharo writes a number of files during startup.
 			Windows locks these files causing the workers to fail during startup,
 			give each worker a fighting chance to get going."
 			(isWindows and: [ position > 1 ]) ifTrue: [ 1 second wait ].
@@ -1279,30 +1273,20 @@ GtRrWorkerManager >> summaryAttributes [
 	The restart state is copied within sharedAccess, the failure limit is computed outside it, see #restartsAttributes for the details"
 
 	| stopped failuresCopy window counted |
-	self
-		criticalIfRunner: [ stopped := restartsStopped.
-			failuresCopy := failures copy.
-			window := self failureWindow ].
+	self criticalIfRunner: [
+		stopped := restartsStopped.
+		failuresCopy := failures copy.
+		window := self failureWindow ].
 	counted := self
-			failuresCountedIn: failuresCopy
-			restartsStopped: stopped
-			window: window
-			at: DateAndTime now.
+		failuresCountedIn: failuresCopy
+		restartsStopped: stopped
+		window: window
+		at: DateAndTime now.
 	^ OrderedCollection new
-		add: {#Running.
-				self isRunning.
-				self};
-		add: {#ProcessCount.
-				self processCount.
-				processes};
-		add: {'Restarts stopped'.
-				stopped.
-				self};
-		add: {'Failures'.
-				'{1} / {2}'
-					format: {counted size.
-							self maxFailures}.
-				counted};
+		add: { #Running. self isRunning. self. };
+		add: { #ProcessCount. self processCount. processes. };
+		add: { 'Restarts stopped'. stopped. self. };
+		add: { 'Failures'. '{1} / {2}' format: { counted size. self maxFailures }. counted. };
 		yourself
 ]
 
@@ -1354,14 +1338,15 @@ GtRrWorkerManager >> watchDogCheck [
 { #category : #private }
 GtRrWorkerManager >> watchDogCheckFor: aRun [
 	"Check for workers that exited, then start the missing workers up to the pool size if appropriate, see #missingWorkerCountReplacing:.
-	Workers that exit on their own before running a task are failures, see #noteExitedProcesses:at:.
+	Workers that exit on their own before their first task assignment are failures, see #noteExitedProcesses:at:.
 	sharedAccess is held only to decide and record: the worker processes are started, the worker logs read and the announcements made outside it.
-	The pass belongs to the watchdog run aRun: it does nothing if, once within sharedAccess, the receiver no longer runs aRun (e.g. it was shut down while the pass waited for sharedAccess), and stops starting workers as soon as that happens, see #startWorkersReserved:run:. A session change is noted within sharedAccess, and only while aRun is still the current run, so that it can't overwrite a concurrent restart. Then, outside sharedAccess, the jobs that no worker can run are cancelled with the session changed reason, see #noWorkersExpectedReason.
+	The pass belongs to the watchdog run aRun: it does nothing if, once within sharedAccess, the receiver no longer runs aRun (e.g. it was shut down while the pass waited for sharedAccess), and stops starting workers as soon as that happens, see #startWorkersReserved:run:. A session change is noted within sharedAccess, and only while aRun is still the current run, so that it can't overwrite a concurrent restart. Then, outside sharedAccess, the jobs that no worker can run are canceled with the session changed reason, see #noWorkersExpectedReason.
 	The reservation is created before it is filled within sharedAccess, so that however the pass ends (error or termination, even right after sharedAccess is released) the workers it reserved and didn't record stop counting as starting, see #releaseReservation:. The release runs once the unwinding has released sharedAccess, see #cleanUp:.
 	A pass cut short by an error doesn't announce the workers it replaced, see #runWatchdogPassFor:"
 
 	| exited replacing reservation outcome decided |
-	state = #running ifFalse: [ ^ self ].	"Terminate if the session has changed to prevent the possibility of accidentally starting workers because the image was saved in an inconsistent state."
+	state = #running ifFalse: [ ^ self ].
+	"Terminate if the session has changed to prevent the possibility of accidentally starting workers because the image was saved in an inconsistent state."
 	currentSession = SessionManager default currentSession
 		ifFalse: [ self
 				criticalIfRunner: [ (state = #running and: [ watchdogRun = aRun ])
@@ -1371,8 +1356,9 @@ GtRrWorkerManager >> watchDogCheckFor: aRun [
 			^ self ].
 	reservation := OrderedCollection new.
 	decided := false.
-	[  "Decide which workers to replace and how many to start"self
-		criticalIfRunner: [ (self isCurrentRun: aRun)
+	[
+		"Decide which workers to replace and how many to start"
+		self criticalIfRunner: [ (self isCurrentRun: aRun)
 				ifTrue: [ | replaceable |
 					exited := processes reject: #isRunning.
 					processes removeAll: exited.
@@ -1386,9 +1372,12 @@ GtRrWorkerManager >> watchDogCheckFor: aRun [
 					pendingStarts := 0.
 					decided := true ] ].
 	decided
-		ifTrue: [  "Start them, each is recorded as soon as it is started"outcome := self
-					startWorkersReserved: reservation
-					run: aRun.	"Note the outcome"
+		ifTrue: [
+			"Start the workers and record each as soon as it starts"
+			outcome := self
+				startWorkersReserved: reservation
+				run: aRun.
+			"Note the outcome"
 			self
 				criticalIfRunner: [ self releaseReservation: reservation.
 					(outcome value notNil and: [ self isCurrentRun: aRun ])
@@ -1420,7 +1409,7 @@ GtRrWorkerManager >> watchdogContinuesFor: aRun [
 
 { #category : #accessing }
 GtRrWorkerManager >> watchdogPeriod [
-	"Answer the longest time the watchdog waits between two passes when it isn't signalled, 30 seconds unless set, see #watchdogPeriod:.
+	"Answer the longest time the watchdog waits between two passes when it isn't signaled, 30 seconds unless set, see #watchdogPeriod:.
 	It is at least 10 milliseconds: a shorter wait would return at once and the watchdog would busy-loop, taking sharedAccess every pass"
 
 	^ (watchdogPeriod ifNil: [ 30 seconds ]) max: 10 milliSeconds
@@ -1428,7 +1417,7 @@ GtRrWorkerManager >> watchdogPeriod [
 
 { #category : #accessing }
 GtRrWorkerManager >> watchdogPeriod: aDurationOrNil [
-	"Set the longest time the watchdog waits between two passes when it isn't signalled, nil for the default, see #watchdogPeriod.
+	"Set the longest time the watchdog waits between two passes when it isn't signaled, nil for the default, see #watchdogPeriod.
 	A period shorter than 10 milliseconds (including zero or negative) is used as 10 milliseconds, so that the watchdog can't busy-loop.
 	A running watchdog uses it from its next wait"
 

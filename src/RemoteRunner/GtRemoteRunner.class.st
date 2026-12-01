@@ -327,32 +327,32 @@ GtRemoteRunner >> assignTasksToWorkers [
 	Must be called within sharedAccess.
 	
 	Note that we are using a SharedQueue for the taskQueue, so a simpler architecture would be for each worker to wait directly on the taskQueue.  However workers can disconnect at any time, which would terminate the process that is waiting on the taskQueue... and that can crash the VM."
-
 	| taskContext busyWorkers |
-	(availableWorkers isEmpty or: [ currentlyExecutingJobs isEmpty ])
-		ifTrue: [ ^ self ].
 
-	busyWorkers := OrderedCollection new.	"Loop around assigning tasks to workers until there either no more workers or no more tasks available"
-	sharedAccess assertIsOwner.	"availableWorkers reverseSelect: #notNil thenDo: [ :workerFuture |"
-	availableWorkers
-		reverseDo: [ :workerFuture | 
-			taskContext := self getNextTaskFor: workerFuture.
-			(taskContext isNotNil and: [ taskContext job isStarted ])
-				ifTrue: [ taskContext
-						workerFuture: workerFuture;
-						markTaskStarted.
-					self noteWorkerAssignedTask: workerFuture connection.
-					self addCurrentlyExecutingTask: taskContext.	"Set the task in the workerFuture, this will signal the workerFuture's semaphore, waking up the workerFuture's process"
-					workerFuture taskContext: taskContext.
-					busyWorkers add: workerFuture.
-					timeoutManager addContext: taskContext ] ].
-	busyWorkers
-		do: [ :each | 
-			availableWorkers
-				remove: each
-				ifAbsent: [ StringSignal emit: 'Unable to mark unavailable: ' , each printString.
-					self error: 'Unable to mark unavailable' ] ].
-	runnerStats updateAvailableWorkerCounts: availableWorkers
+	(availableWorkers isEmpty or: [ currentlyExecutingJobs isEmpty ]) ifTrue: [ ^ self ].
+
+	busyWorkers := OrderedCollection new.
+	"Loop around assigning tasks to workers until there either no more workers or no more tasks available"
+	sharedAccess assertIsOwner.
+	"availableWorkers reverseSelect: #notNil thenDo: [ :workerFuture |"
+	availableWorkers reverseDo: [ :workerFuture |
+		taskContext := self getNextTaskFor: workerFuture.
+		(taskContext isNotNil and: [ taskContext job isStarted ]) ifTrue:
+			[ taskContext
+				workerFuture: workerFuture;
+				markTaskStarted.
+			self noteWorkerAssignedTask: workerFuture connection.
+			self addCurrentlyExecutingTask: taskContext.
+			"Set the task in the workerFuture, this will signal the workerFuture's semaphore, waking up the workerFuture's process"
+			workerFuture taskContext: taskContext.
+			busyWorkers add: workerFuture.
+			timeoutManager addContext: taskContext ] ].
+	busyWorkers do: [ :each |
+		availableWorkers
+			remove: each
+			ifAbsent: [ StringSignal emit: 'Unable to mark unavailable: ', each printString.
+				self error: 'Unable to mark unavailable' ] ].
+	runnerStats updateAvailableWorkerCounts: availableWorkers.
 ]
 
 { #category : #accessing }
@@ -1201,7 +1201,7 @@ GtRemoteRunner >> replaceLogger [
 
 { #category : #'api - runner' }
 GtRemoteRunner >> retryWorkerStartup [
-	"Start workers again after their restarts were stopped because too many failed"
+	"Ask the manager to retry worker startup after its restart budget is exhausted. See #retryWorkerStartup on GtRrWorkerManager for the conditions"
 
 	managerStartupAndShutdown retryWorkerStartup
 ]
@@ -1282,21 +1282,24 @@ GtRemoteRunner >> startJob: aGtRrJob [
 	"Start the supplied job.
 	Must be called within sharedAccess.
 	The caller cancels it if no worker can run it, outside sharedAccess, see #submitJob:"
-
 	| context |
+
 	runnerStats incrementJobCount.
 	context := GtRrJobContext new
-			remoteRunner: self;
-			job: aGtRrJob.
-	currentlyExecutingJobs at: aGtRrJob jobId put: context.
+		remoteRunner: self;
+		job: aGtRrJob.
+	currentlyExecutingJobs
+		at: aGtRrJob jobId
+		put: context.
 	runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
 	jobStartupAndShutdown startupJob: context.
 
 	self announceAndLog: (GtRrJobStartedAnnouncement job: aGtRrJob).
-	self
-		announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
+	self announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
 
-	self assignTasksToWorkers.	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
+	self assignTasksToWorkers.
+
+	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
 	self checkJobCompleted: context
 ]
 
@@ -1473,53 +1476,24 @@ GtRemoteRunner >> submitSerializedJob: aGtRrJobString [
 { #category : #ui }
 GtRemoteRunner >> summaryAttributes [
 	"Answer a collection of key/value attributes that can simply be listed as a summary of the receiver.
-	Worker restarts stopped takes no lock: the manager answers a boolean it reads without sharedAccess"
+	The manager answers the restart stop flag without taking sharedAccess"
 
-	^ Array
-		streamContents: [ :stream | 
-			stream
-				nextPut: {#State.
-						runnerStats state.
-						self};
-				nextPut: {'Total Job Count'.
-						runnerStats totalJobCount.
-						self};
-				nextPut: {'Total Task Count'.
-						runnerStats totalTaskCount.
-						self};
-				nextPut: {'Task Queue Size'.
-						runnerStats taskQueueSize.
-						taskQueue};
-				nextPut: {'Registered Workers'.
-						runnerStats registeredWorkerCount.
-						registeredWorkers};
-				nextPut: {'Available Workers'.
-						runnerStats availableWorkerCount.
-						availableWorkers};
-				nextPut: {'Currently Executing Jobs'.
-						runnerStats currentlyExecutingJobCount.
-						currentlyExecutingJobs};
-				nextPut: {'Currently Executing Tasks'.
-						runnerStats currentlyExecutingTaskCount.
-						currentlyExecutingTasks};
-				nextPut: {'Default Worker Timeout'.
-						runnerStats defaultWorkerTimeout.
-						self};
-				nextPut: {'Default Task Timeout'.
-						runnerStats defaultTaskTimeout.
-						self};
-				nextPut: {#Port.
-						port.
-						server};
-				nextPut: {#Logging.
-						log isNotNil.
-						log};
-				nextPut: {'Shared Access Waiting'.
-						runnerStats sharedAccessWaiting.
-						sharedAccess};
-				nextPut: {'Worker restarts stopped'.
-						self workerRestartsStopped.
-						managerStartupAndShutdown} ]
+	^ Array streamContents: [ :stream |
+		stream
+			nextPut: { #State. runnerStats state. self. };
+			nextPut: { 'Total Job Count'. runnerStats totalJobCount. self. };
+			nextPut: { 'Total Task Count'. runnerStats totalTaskCount. self. };
+			nextPut: {'Task Queue Size'. runnerStats taskQueueSize. taskQueue. };
+			nextPut: {'Registered Workers'. runnerStats registeredWorkerCount. registeredWorkers. };
+			nextPut: {'Available Workers'. runnerStats availableWorkerCount. availableWorkers. };
+			nextPut: {'Currently Executing Jobs'. runnerStats currentlyExecutingJobCount. currentlyExecutingJobs. };
+			nextPut: {'Currently Executing Tasks'. runnerStats currentlyExecutingTaskCount. currentlyExecutingTasks. };
+			nextPut: { 'Default Worker Timeout'. runnerStats defaultWorkerTimeout. self. };
+			nextPut: { 'Default Task Timeout'. runnerStats defaultTaskTimeout. self. };
+			nextPut: { #Port. port. server. };
+			nextPut: { #Logging. log isNotNil. log. };
+			nextPut: { 'Shared Access Waiting'. runnerStats sharedAccessWaiting. sharedAccess. };
+			nextPut: { 'Worker restarts stopped'. self workerRestartsStopped. managerStartupAndShutdown. } ]
 ]
 
 { #category : #printing }
@@ -1669,22 +1643,22 @@ GtRemoteRunner >> terminateJob: aGtRrJob [
 GtRemoteRunner >> terminateJobId: aJobId [
 	"Terminate the specified job.
 	If it has been started, it will be marked completed with errors.
-	Answer nil if the job isn't running (finished, or already terminated)"
-
+	Answer nil if the job is no longer running."
 	<return: #GtRrJob>
 	| jobContext |
-	self
-		critical: [ jobContext := currentlyExecutingJobs
-					at: aJobId
-					ifPresent: [ :aJobContext | 
-						currentlyExecutingJobs removeKey: aJobId.
-						aJobContext ]
-					ifAbsent: [  ].
-			runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
-			self emptyQueuesFor: aJobId.
-			jobContext
-				ifNotNil: [ jobContext terminateJob.
-					jobStartupAndShutdown shutdownJob: jobContext ] ].
+
+	self critical:
+		[ jobContext := currentlyExecutingJobs
+			at: aJobId
+			ifPresent: [ :aJobContext |
+				currentlyExecutingJobs removeKey: aJobId.
+				aJobContext ]
+			ifAbsent: [ ].
+		runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
+		self emptyQueuesFor: aJobId.
+		jobContext ifNotNil:
+			[ jobContext terminateJob.
+			jobStartupAndShutdown shutdownJob: jobContext ] ].
 
 	jobContext ifNil: [ ^ nil ].
 	self announceAndLog: (GtRrJobTerminatedAnnouncement job: jobContext job).

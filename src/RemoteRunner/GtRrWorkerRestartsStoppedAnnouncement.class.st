@@ -1,7 +1,9 @@
 "
-I am announced by a {{gtClass:GtRrWorkerManager}} when too many of its workers exited without being stopped by the runner within its failure window (see {{gtMethod:GtRrWorkerManager>>checkFailuresAt:}}).
-The worker manager then stops replacing failed workers until {{gtMethod:GtRemoteRunner>>retryWorkerStartup}} is sent, which announces {{gtClass:GtRrWorkerRestartsResumedAnnouncement}}.
-I carry plain values: the reason, the failures (exit time -> worker index), the pool size, the number of worker processes still running, and the log and last error line of the last failed worker, see {{gtMethod:GtRrWorkerRestartsStoppedAnnouncement>>description}}.
+I am announced when a {{gtClass:GtRrWorkerManager}} reaches its failure limit within the configured failure window. Failed spawns and unplanned exits before the worker is first assigned a task count toward the limit. See {{gtMethod:GtRrWorkerManager>>checkFailuresAt:}}.
+
+With automatic restart enabled, the manager can still replace workers the runner stopped deliberately or assigned a task. On a running manager whose restarts have stopped, {{gtMethod:GtRemoteRunner>>retryWorkerStartup}} clears the recorded failures, resets the restart stop flag, wakes the watchdog, and announces {{gtClass:GtRrWorkerRestartsResumedAnnouncement}}. Automatic restart must still be enabled to replace failed workers.
+
+I carry the reason, recorded failures, pool size, number of worker processes still running, and the log reference and last error line of the most recent indexed failure when available. See {{gtMethod:GtRrWorkerRestartsStoppedAnnouncement>>description}}.
 "
 Class {
 	#name : #GtRrWorkerRestartsStoppedAnnouncement,
@@ -41,7 +43,7 @@ GtRrWorkerRestartsStoppedAnnouncement >> description [
 
 { #category : #accessing }
 GtRrWorkerRestartsStoppedAnnouncement >> failures [
-	"Answer the worker failures that stopped the restarts, associations of the exit time and the worker index"
+	"Answer the failures that stopped restarts as time -> worker index associations. A failed spawn has a nil index."
 
 	^ failures
 ]
@@ -54,7 +56,7 @@ GtRrWorkerRestartsStoppedAnnouncement >> failures: aCollection [
 
 { #category : #accessing }
 GtRrWorkerRestartsStoppedAnnouncement >> lastErrorLine [
-	"Answer the last error line of the log of the last failed worker, or nil"
+	"Answer the last error line for the most recent failure with a worker index, or nil if unavailable."
 
 	^ lastErrorLine
 ]
@@ -67,7 +69,7 @@ GtRrWorkerRestartsStoppedAnnouncement >> lastErrorLine: aStringOrNil [
 
 { #category : #accessing }
 GtRrWorkerRestartsStoppedAnnouncement >> lastLogFile [
-	"Answer the stdout / stderr log file of the last failed worker, or nil"
+	"Answer the stdout / stderr log file reference for the most recent failure with a worker index, or nil if none has an index."
 
 	^ lastLogFile
 ]
