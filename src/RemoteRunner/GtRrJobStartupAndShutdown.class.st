@@ -64,13 +64,10 @@ GtRrJobStartupAndShutdown >> startup [
 { #category : #'api - startup' }
 GtRrJobStartupAndShutdown >> startupJob: aGtRrJobContext [
 	"Perform actions to start the supplied job context.
-	- Use the scheduler to group all the tests in to tasks.
+	The tasks are submitted by the remote runner after the startup.
 	Must be called within sharedAccess."
-
 	remoteRunner logEmitter emitJobStartupStartFor: aGtRrJobContext.
-	aGtRrJobContext 
-		markJobStarted;
-		submitTasks.
+	aGtRrJobContext markJobStarted.
 	remoteRunner timeoutManager addContext: aGtRrJobContext.
-	remoteRunner logEmitter emitJobStartupEndFor: aGtRrJobContext.
+	remoteRunner logEmitter emitJobStartupEndFor: aGtRrJobContext
 ]

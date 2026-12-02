@@ -457,6 +457,20 @@ GtRemoteRunner >> checkRunningJobsCompleted [
 			self checkJobCompleted: jobContext ] ].
 ]
 
+{ #category : #private }
+GtRemoteRunner >> completeJobSubmission: aGtRrJobContext [
+	"All the tasks of the supplied job have been submitted (or the submission failed).
+	Assign them to any available workers and check whether the job has already finished.
+	Must be called within sharedAccess"
+	aGtRrJobContext markTasksSubmitted.
+	"A job terminated during the submission has already been shut down"
+	(currentlyExecutingJobs includesKey: aGtRrJobContext jobId)
+		ifFalse: [^self].
+	self assignTasksToWorkers.
+	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
+	self checkJobCompleted: aGtRrJobContext
+]
+
 { #category : #'private - accessing' }
 GtRemoteRunner >> critical: aBlock [
 	"Evaluate the supplied block within sharedAccess.
@@ -695,6 +709,13 @@ GtRemoteRunner >> handleProcessingError: aDictionary [
 	jobContext job addProcessingError: aDictionary.
 ]
 
+{ #category : #testing }
+GtRemoteRunner >> hasJobSubmittingTasks [
+	"Answer a boolean indicating whether any currently executing job is still submitting its tasks.
+	Must be called within sharedAccess"
+	^currentlyExecutingJobs anySatisfy: [:each | each isSubmittingTasks]
+]
+
 { #category : #'api - logger' }
 GtRemoteRunner >> hasLog [
 	"Answer a boolean indicating if the receiver has an active log available"
@@ -740,6 +761,15 @@ GtRemoteRunner >> initialize [
 	self
 		managerStartupAndShutdown: self defaultManagerStartupAndShutdown;
 		jobStartupAndShutdown: GtRrLocalJobStartupAndShutdown new
+]
+
+{ #category : #testing }
+GtRemoteRunner >> isFinishedWithWorkerId: workerId [
+	"Answer a boolean indicating whether the supplied worker is no longer required.
+	While a job is still submitting its tasks, every worker is still required.
+	Must be called within sharedAccess"
+	^self hasJobSubmittingTasks not
+		and: [jobStartupAndShutdown finishedWithWorkerId: workerId]
 ]
 
 { #category : #accessing }
@@ -945,39 +975,39 @@ GtRemoteRunner >> privateNextTaskForWorkerId: aUidString [
 	"Answer the next task allocated to the specified worker that is waiting on this method.
 	The task is assigned in a separate process."
 	| taskFuture workerConnection mutexStart mutexEnd |
-
-	GtRrNextTaskStartingSignal new 
+	(GtRrNextTaskStartingSignal new)
 		workerId: aUidString;
 		emit.
 	mutexStart := DateAndTime now.
-	self critical:
-		[ mutexEnd := DateAndTime now.
-		workerConnection := registeredWorkers at: aUidString ifAbsent:
-			[ GtRrNextTaskWorkerNotRegisteredSignal new
-				workerId: aUidString;
-				mutexWait: (mutexEnd - mutexStart) asMilliSeconds;
-				emit.
-			^ 'quit' ].
-		workerConnection registerHeartbeat.
-		taskFuture := GtRrFutureWorkerTask new 
-			connection: workerConnection.
-		(jobStartupAndShutdown finishedWithWorkerId: taskFuture workerId) ifTrue:
-			[ runnerStats updateAvailableWorkerCounts: availableWorkers.
-			GtRrNextTaskFinishedWithWorkerSignal new
-				workerId: aUidString;
-				mutexWait: (mutexEnd - mutexStart) asMilliSeconds;
-				emit.
-			^ 'quit' ].
-		availableWorkers add: taskFuture.
-		runnerStats updateAvailableWorkerCounts: availableWorkers.
-		self assignTasksToWorkers ].
+	self critical: 
+			[mutexEnd := DateAndTime now.
+			workerConnection := registeredWorkers at: aUidString
+						ifAbsent: 
+							[(GtRrNextTaskWorkerNotRegisteredSignal new)
+								workerId: aUidString;
+								mutexWait: (mutexEnd - mutexStart) asMilliSeconds;
+								emit.
+							^'quit'].
+			workerConnection registerHeartbeat.
+			taskFuture := GtRrFutureWorkerTask new connection: workerConnection.
+			(self isFinishedWithWorkerId: taskFuture workerId)
+				ifTrue: 
+					[runnerStats updateAvailableWorkerCounts: availableWorkers.
+					(GtRrNextTaskFinishedWithWorkerSignal new)
+						workerId: aUidString;
+						mutexWait: (mutexEnd - mutexStart) asMilliSeconds;
+						emit.
+					^'quit'].
+			availableWorkers add: taskFuture.
+			runnerStats updateAvailableWorkerCounts: availableWorkers.
+			self assignTasksToWorkers].
 	taskFuture wait.
-	GtRrNextTaskCompletedSignal new
-				workerId: aUidString;
+	(GtRrNextTaskCompletedSignal new)
+		workerId: aUidString;
 		mutexWait: (mutexEnd - mutexStart) asMilliSeconds;
 		taskId: taskFuture taskContext taskId;
 		emit.
-	^ taskFuture taskContext asWorkerTaskContext.
+	^taskFuture taskContext asWorkerTaskContext
 ]
 
 { #category : #private }
@@ -1035,47 +1065,53 @@ GtRemoteRunner >> privateRegisterWorkerWithDetails: aDictionary controlChannelAv
 GtRemoteRunner >> privateTaskDone: aTaskContextId workerId: workerId jobId: jobId taskId: taskId executionData: aGtRrWorkerExecutionData result: aResult [
 	"Process the supplied task results.
 	Must be called within sharedAccess."
-	| taskContext |
 
-	taskContext := currentlyExecutingTasks removeKey: aTaskContextId ifAbsent: [].
-	"If the task hasn't been found, assumed that it was terminated and move on"
-	taskContext ifNotNil: [ | retryTasks |
-		registeredWorkers at: workerId ifPresent: [ :worker | 
-			worker registerHeartbeat.
-			taskContext task executionData workerAttributes: worker attributes ].
-		runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
-		taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
-		taskContext result: aResult.
-		retryTasks := taskContext retryTasks.
-		taskContext markTaskCompleted.
-		(retryTasks isNotEmpty and: [ registeredWorkers isNotEmpty ]) ifTrue:
-			[ self queueTasksFirst: retryTasks jobContext: taskContext jobContext ].
-		self announce: taskContext taskCompletedAnnouncement.
-		self checkJobCompleted: taskContext ].
-	self taskCompletedForWorkerId: workerId.
+	| taskContext |
+	taskContext := currentlyExecutingTasks removeKey: aTaskContextId ifAbsent: [  ].	"If the task hasn't been found, assumed that it was terminated and move on"
+	taskContext
+		ifNotNil: [ | retryTasks |
+			registeredWorkers
+				at: workerId
+				ifPresent: [ :worker | 
+					worker registerHeartbeat.
+					taskContext task executionData workerAttributes: worker attributes ].
+			runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
+			taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
+			taskContext result: aResult.
+			retryTasks := (registeredWorkers isNotEmpty
+					and: [ self isRunning and: [ taskContext jobContext isStarted ] ])
+					ifTrue: [ taskContext retryTasks ]
+					ifFalse: [ #() ].
+			taskContext retryTasks: retryTasks.
+			taskContext markTaskCompleted.
+			retryTasks isNotEmpty
+				ifTrue: [ self queueTasksFirst: retryTasks jobContext: taskContext jobContext ].
+			self announce: taskContext taskCompletedAnnouncement.
+			self checkJobCompleted: taskContext ].
+	self taskCompletedForWorkerId: workerId
 ]
 
 { #category : #private }
 GtRemoteRunner >> privateTaskFailed: aTaskContextId workerId: workerId executionData: aGtRrWorkerExecutionData [
 	"Mark the specified task as failed and retry if required.
 	Must be called within sharedAccess"
-	| taskContext retryTasks registeredAvailable |
 
-	taskContext := currentlyExecutingTasks 
-		removeKey: aTaskContextId 
-		ifAbsent: [ ^ self ].
+	| taskContext retryTasks registeredAvailable |
+	taskContext := currentlyExecutingTasks
+			removeKey: aTaskContextId
+			ifAbsent: [ ^ self ].
 	runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
 	taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
 	retryTasks := taskContext retryTasks.
 	registeredAvailable := registeredWorkers isNotEmpty.
-	(retryTasks isEmpty or: [ registeredAvailable not ]) ifTrue:
-		[ taskContext markTaskFailed.
-		self announce: taskContext taskFailedAnnouncement. ]
-	ifFalse:
-		[ self queueTasksFirst: retryTasks jobContext: taskContext jobContext.
-		taskContext quietlyCancelTask. ].
+	(retryTasks isEmpty or: [ registeredAvailable not ])
+		ifTrue: [ taskContext retryTasks: #().
+			taskContext markTaskFailed.
+			self announce: taskContext taskFailedAnnouncement ]
+		ifFalse: [ self queueTasksFirst: retryTasks jobContext: taskContext jobContext.
+			taskContext quietlyCancelTask ].
 	self checkJobCompleted: taskContext.
-	self taskCompletedForWorkerId: workerId.
+	self taskCompletedForWorkerId: workerId
 ]
 
 { #category : #private }
@@ -1292,28 +1328,25 @@ GtRemoteRunner >> startAnnouncementsNotifier [
 
 { #category : #private }
 GtRemoteRunner >> startJob: aGtRrJob [
-	"Start the supplied job.
-	Must be called within sharedAccess.
-	The caller cancels it if no worker can run it, outside sharedAccess, see #submitJob:"
+	"Start the supplied job and answer its context.
+	The tasks are created here, so that they are created only once, but are submitted by the caller.
+	The context is marked as submitting before the startup, as the startup may release sharedAccess.
+	Must be called within sharedAccess"
 	| context |
-
 	runnerStats incrementJobCount.
-	context := GtRrJobContext new
-		remoteRunner: self;
-		job: aGtRrJob.
-	currentlyExecutingJobs
-		at: aGtRrJob jobId
-		put: context.
+	context := (GtRrJobContext new)
+				remoteRunner: self;
+				job: aGtRrJob.
+	context taskContexts.
+	currentlyExecutingJobs at: aGtRrJob jobId put: context.
 	runnerStats currentlyExecutingJobCount: currentlyExecutingJobs size.
-	jobStartupAndShutdown startupJob: context.
-
+	context markSubmittingTasks.
+	[jobStartupAndShutdown startupJob: context]
+		ifCurtailed: [context markTasksSubmitted].
 	self announceAndLog: (GtRrJobStartedAnnouncement job: aGtRrJob).
-	self announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
-
-	self assignTasksToWorkers.
-
-	"If there are problems during submission the job will be marked with an error and the context should show isFinished."
-	self checkJobCompleted: context
+	self
+		announceStatusMessageWithString: 'Running tests - Job started, awaiting workers'.
+	^context
 ]
 
 { #category : #'api - logger' }
@@ -1471,10 +1504,20 @@ GtRemoteRunner >> stopWorkerId: workerId reason: aString [
 { #category : #'api - jobs' }
 GtRemoteRunner >> submitJob: aGtRrJob [
 	"Add the supplied job to the queue.
-	Start execution as soon as possible, or cancel it if no worker can run it"
+	Start execution as soon as possible, or cancel it if no worker can run it.
+	The tasks are submitted outside sharedAccess, each task takes it separately, so that workers can register and report results during the submission.
+	If the submission is curtailed (error or process termination) the job is terminated with error details, the error is still passed to the caller."
 
-	self critical: [ self startJob: aGtRrJob ].
-	self terminateJobsOnNoWorkers.
+	| jobContext curtailingErrorDetails |
+	jobContext := self critical: [ self startJob: aGtRrJob ].
+	[ [ [ self terminateJobsOnNoWorkers.
+	jobContext submitTasks ]
+		on: Error
+		do: [ :ex | 
+			curtailingErrorDetails := GtRrErrorDetails fromException: ex.
+			ex pass ] ]
+		ifCurtailed: [ jobContext terminateCurtailedSubmission: curtailingErrorDetails ] ]
+		ensure: [ self critical: [ self completeJobSubmission: jobContext ] ].
 	^ aGtRrJob
 ]
 

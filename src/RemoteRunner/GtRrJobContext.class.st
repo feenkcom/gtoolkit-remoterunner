@@ -10,7 +10,8 @@ Class {
 		'jobTimeoutTime',
 		'taskContexts',
 		'taskCompletedCount',
-		'jobTimeout'
+		'jobTimeout',
+		'isSubmittingTasks'
 	],
 	#category : #'RemoteRunner-Runner-State'
 }
@@ -167,25 +168,31 @@ GtRrJobContext >> id [
 	^ job id
 ]
 
+{ #category : #initialization }
+GtRrJobContext >> initialize [
+	super initialize.
+	isSubmittingTasks := false
+]
+
 { #category : #testing }
 GtRrJobContext >> isFinished [
 	"Answer a boolean indicating whether the receiver's job is finished.
 	The job is finished if there are no tasks left in the queue or currently being processed.
 	Must be called within shared access.
 	I'm assuming that performance will be OK as the most common scenario is that only one job is executing at a time, so the first entry in currentlyExecutingTasks will  cause the method to answer false.  Only when the job is in fact finished will it need to iterate over the taskQueue, which could well be empty."
+	"While the tasks are being submitted, the job can't be finished"
+	isSubmittingTasks ifTrue: [^false].
 
 	"Check the executing tasks first as that will be faster, and if the job isn't finished there's probably a task being executed"
-	remoteRunner currentlyExecutingTasks 
-		detect: [ :taskContext | taskContext jobContext == self ]
-		ifFound: [ ^ false ]
-		ifNone: [ ].
-
+	remoteRunner currentlyExecutingTasks
+		detect: [:taskContext | taskContext jobContext == self]
+		ifFound: [^false]
+		ifNone: [].
 	remoteRunner taskQueue itemArray
-		detect: [ :taskContext | taskContext jobContext == self ]
-		ifFound: [ ^ false ]
-		ifNone: [ ].
-
-		^ true
+		detect: [:taskContext | taskContext jobContext == self]
+		ifFound: [^false]
+		ifNone: [].
+	^true
 ]
 
 { #category : #testing }
@@ -198,6 +205,11 @@ GtRrJobContext >> isJobContext [
 GtRrJobContext >> isStarted [
 
 	^ job isStarted
+]
+
+{ #category : #testing }
+GtRrJobContext >> isSubmittingTasks [
+	^isSubmittingTasks
 ]
 
 { #category : #accessing }
@@ -260,6 +272,11 @@ GtRrJobContext >> markJobStarted [
 ]
 
 { #category : #'api - running' }
+GtRrJobContext >> markSubmittingTasks [
+	isSubmittingTasks := true
+]
+
+{ #category : #'api - running' }
 GtRrJobContext >> markTaskCancelled: aGtRrTaskContext [
 
 	self markTaskCompleted: aGtRrTaskContext.
@@ -276,6 +293,11 @@ GtRrJobContext >> markTaskStarted: aGtRrTaskContext [
 
 	remoteRunner announceAndLog: (GtRrTaskStartedAnnouncement task: aGtRrTaskContext).
 	job announce: (GtRrTaskStartedAnnouncement task: aGtRrTaskContext task).
+]
+
+{ #category : #'api - running' }
+GtRrJobContext >> markTasksSubmitted [
+	isSubmittingTasks := false
 ]
 
 { #category : #printing }
@@ -331,12 +353,12 @@ GtRrJobContext >> state [
 
 { #category : #private }
 GtRrJobContext >> submitTasks [
-	"Submit the tasks to the receiver's runner"
-
-	self taskContexts do: [ :taskContext |
-		(remoteRunner isRunning and: [ self isStarted ]) ifFalse: [ ^ self ].
-		remoteRunner addTaskContext: taskContext ].
-	remoteRunner assignTasksToWorkers.
+	"Submit the tasks to the receiver's runner.
+	Called outside sharedAccess: each task is added in its own critical section."
+	self taskContexts do: 
+			[:taskContext |
+			(remoteRunner isRunning and: [self isStarted]) ifFalse: [^self].
+			remoteRunner addTaskContext: taskContext]
 ]
 
 { #category : #ui }
@@ -378,6 +400,20 @@ GtRrJobContext >> terminate [
 	"Terminate the receiver's job."
 
 	remoteRunner terminateJob: job.
+]
+
+{ #category : #private }
+GtRrJobContext >> terminateCurtailedSubmission: aGtRrErrorDetailsOrNil [
+	"Terminate the receiver as the submission of its tasks did not complete.
+	aGtRrErrorDetailsOrNil describes the exception that curtailed the submission, nil if there was none (process termination)
+	If the job is no longer started it has already been terminated or completed (e.g. job timeout or cancel), so keep its original error details and don't terminate it again"
+	job isStarted ifFalse: [^self].
+	job errorDetails: (aGtRrErrorDetailsOrNil
+				ifNil: 
+					[(GtRrErrorDetails new)
+						errorMessage: 'Job task submission did not complete';
+						setTrace]).
+	remoteRunner terminateJob: job
 ]
 
 { #category : #private }

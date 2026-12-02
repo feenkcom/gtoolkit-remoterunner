@@ -2,7 +2,8 @@ Class {
 	#name : #GtRrExamplesTask,
 	#superclass : #GtRrAbstractExamplesTask,
 	#instVars : [
-		'ignoreNoTest'
+		'ignoreNoTest',
+		'retryFailingExamples'
 	],
 	#category : #'RemoteRunner-Tests'
 }
@@ -27,9 +28,12 @@ GtRrExamplesTask >> allMethods [
 GtRrExamplesTask >> asExplicitTask [
 	"Answer the receiver as a list of explicit examples / tasks"
 
-	^ GtRrExplicitExampleTask
-		examples: (self group examples
-				collect: [ :each | each receiverClass name -> each selector ])
+	| explicitTask |
+	explicitTask := GtRrExplicitExampleTask examples: self checkNames.
+	explicitTask retryFailingExamples: self retryFailingExamples.
+	self retryFailingExamples
+		ifTrue: [ explicitTask retryStrategy: self retryStrategy copy ].
+	^ explicitTask
 ]
 
 { #category : #'as yet unclassified' }
@@ -95,6 +99,32 @@ GtRrExamplesTask >> isExamplesTask [
 	^ true
 ]
 
+{ #category : #accessing }
+GtRrExamplesTask >> retryFailingExamples [
+	^ retryFailingExamples ifNil: [ false ]
+]
+
+{ #category : #accessing }
+GtRrExamplesTask >> retryFailingExamples: aBoolean [
+	retryFailingExamples := aBoolean
+]
+
+{ #category : #retrying }
+GtRrExamplesTask >> retryTaskForExampleNamed: aCheckName [
+	| retryTask |
+	retryTask := (GtRrExplicitExampleTask examples: {aCheckName})
+			constraint: self constraint;
+			taskTimeout: self taskTimeout;
+			yourself.
+	self retryFailingExamples
+		ifTrue: [ retryTask
+				retryFailingExamples: true;
+				ignoreNoTest: self ignoreNoTest;
+				retryStrategy: self retryStrategy copy.
+			properties ifNotNil: [ retryTask properties: properties copy ] ].
+	^ retryTask
+]
+
 { #category : #running }
 GtRrExamplesTask >> run [
 	| group exampleStartTime exampleEndTime announcement resourceReport exception exampleResult |
@@ -148,22 +178,25 @@ GtRrExamplesTask >> setIgnoreNoTest [
 	ignoreNoTest := true.
 ]
 
+{ #category : #retrying }
+GtRrExamplesTask >> splitFailingExamples [
+	| failedResults |
+	self retryFailingExamples ifFalse: [ ^ #() ].
+	failedResults := self select: [ :each | each isFailure or: [ each isError ] ].
+	^ failedResults
+		collect: [ :each | self retryTaskForExampleNamed: each checkName ]
+]
+
 { #category : #accessing }
 GtRrExamplesTask >> splitTestsIn: aGtRrTaskContext [
-	"Answer a collection of tasks which need to be retried and in which each task has only 1 check from the receiver.
-	If the receiver has errors (the task overall failed), retry all unsuccessful checks.
-	Once a definition of flaky tests has been added: If the receiver succeeded, retry failing flaky checks."
+	"Split examples into single-check retry tasks. A task-level error retries the whole group. When the task returns results, retry only failed and errored examples if enabled."
 
 	| group |
-	self hasErrors ifFalse: [ ^ #() ].
+	self hasErrors ifFalse: [ ^ self splitFailingExamples ].
 	group := self group.
 	group size = 1 ifTrue: [ ^ {self copy} ].
 	^ group
-		collect: [ :example | 
-			(GtRrExplicitExampleTask
-				examples: {example receiverClass name -> example selector})
-				constraint: self constraint;
-				taskTimeout: self taskTimeout ]
+		collect: [ :example | self retryTaskForExampleNamed: example receiverClass name -> example selector ]
 ]
 
 { #category : #ui }
