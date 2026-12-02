@@ -47,7 +47,7 @@ GtRrWorkerAnnouncement >> initializeFromSlotData: aDictionary [
 GtRrWorkerAnnouncement >> initializeFromTimestamp: aTimestamp andData: dataParts [
 
 	self 	
-		basicTimestamp: aTimestamp;
+		timestamp: aTimestamp;
 		remoteAddressString: dataParts fourth;
 		workerAttributes: (self class compiler evaluate: dataParts sixth).
 ]

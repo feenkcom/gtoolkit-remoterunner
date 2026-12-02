@@ -41,7 +41,7 @@ GtRrWorker class >> heartbeatDelay [
 GtRrWorker class >> isCommandLineWorker [
 	"Answer a boolean indicating whether a GtRrWorker was started from the command line"
 
-	^ Smalltalk commandLine argumentsInclude: GtRrWorkerClapCommand commandLineName
+	^ Smalltalk commandLine argumentsInclude: GtRrWorkerClapCommand commandLineName asString
 ]
 
 { #category : #clap }

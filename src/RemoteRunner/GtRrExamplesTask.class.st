@@ -36,7 +36,7 @@ GtRrExamplesTask >> asExplicitTask [
 GtRrExamplesTask >> checkNames [
 
 	^ self group examples collect: [ :each | 
-		each providerClass name -> each selector ]
+		each receiverClass name -> each selector ]
 ]
 
 { #category : #accessing }

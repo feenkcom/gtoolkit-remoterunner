@@ -95,14 +95,14 @@ GtRrCheckSchedulingTimes class >> uniqueInstance [
 GtRrCheckSchedulingTimes >> atClassName: classNameSymbol [
 
 	^ self critical: 
-		[ times at: classNameSymbol ]
+		[ times at: classNameSymbol asSymbol ]
 ]
 
 { #category : #api }
 GtRrCheckSchedulingTimes >> atClassName: classNameSymbol selector: selectorSymbol [ 
 
 	^ self critical: 
-		[ (times at: classNameSymbol) atSelector: selectorSymbol ]
+		[ (times at: classNameSymbol asSymbol) atSelector: selectorSymbol ]
 ]
 
 { #category : #api }
@@ -272,7 +272,7 @@ GtRrCheckSchedulingTimes >> timeForClassName: classNameSymbol selector: selector
 GtRrCheckSchedulingTimes >> timeForClassName: classNameSymbol selector: selectorSymbol ifAbsent: absentBlock [
 
 	^ self critical: 
-		[ times at: classNameSymbol
+		[ times at: classNameSymbol asSymbol
 			ifPresent: [ :classTimes | 
 				classTimes 
 					atSelector: selectorSymbol

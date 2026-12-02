@@ -140,7 +140,7 @@ GtRrSyslogParser >> selectCurrentBoot [
 GtRrSyslogParser >> signalFromLine: line index: index [ 
 
 	^ GtRrSyslogSignal new
-		basicTimestamp: (self timestampFrom: line);
+		timestamp: (self timestampFrom: line);
 		messageText: (line copyFrom: index to: line size);
 		ipAddress: ipAddress.
 ]

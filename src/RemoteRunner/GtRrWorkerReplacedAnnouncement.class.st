@@ -1,3 +1,6 @@
+"
+I report a worker process exit observed by the watchdog. {{gtMethod:GtRrWorkerReplacedAnnouncement>>oldProcess}} is the process that exited. {{gtMethod:GtRrWorkerReplacedAnnouncement>>newProcess}} is its replacement, or nil if no replacement was started for that exit. See {{gtMethod:GtRrWorkerManager>>deferReplacementsOf:by:with:}}.
+"
 Class {
 	#name : #GtRrWorkerReplacedAnnouncement,
 	#superclass : #GtRrWorkerAnnouncement,
@@ -18,6 +21,7 @@ GtRrWorkerReplacedAnnouncement >> initializeFromTimestamp: aTimestamp andData: d
 
 { #category : #accessing }
 GtRrWorkerReplacedAnnouncement >> newProcess [
+	"Answer the replacement process, or nil if the exit had no replacement."
 
 	^ newProcess
 ]
@@ -30,6 +34,7 @@ GtRrWorkerReplacedAnnouncement >> newProcess: anObject [
 
 { #category : #accessing }
 GtRrWorkerReplacedAnnouncement >> oldProcess [
+	"Answer the worker process that exited."
 
 	^ oldProcess
 ]

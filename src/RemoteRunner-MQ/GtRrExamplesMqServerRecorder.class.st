@@ -3,7 +3,8 @@ Class {
 	#superclass : #Object,
 	#instVars : [
 		'sentTaskContexts',
-		'sentTaskContextsFirst'
+		'sentTaskContextsFirst',
+		'stoppedWorkerIds'
 	],
 	#category : #'RemoteRunner-MQ'
 }
@@ -12,7 +13,8 @@ Class {
 GtRrExamplesMqServerRecorder >> initialize [
 	super initialize.
 	sentTaskContexts := OrderedCollection new.
-	sentTaskContextsFirst := OrderedCollection new
+	sentTaskContextsFirst := OrderedCollection new.
+	stoppedWorkerIds := OrderedCollection new
 ]
 
 { #category : #testing }
@@ -46,4 +48,18 @@ GtRrExamplesMqServerRecorder >> sentTaskContexts [
 GtRrExamplesMqServerRecorder >> sentTaskContextsFirst [
 	"Answer the GtRrWorkerTaskContexts sent to the front of the task queue (retries), in order"
 	^sentTaskContextsFirst
+]
+
+{ #category : #actions }
+GtRrExamplesMqServerRecorder >> stopWorker: aWorkerId [
+	"Record the stop instead of sending it to the worker"
+
+	stoppedWorkerIds add: aWorkerId
+]
+
+{ #category : #accessing }
+GtRrExamplesMqServerRecorder >> stoppedWorkerIds [
+	"Answer the ids of the workers the runner asked to stop"
+
+	^ stoppedWorkerIds
 ]

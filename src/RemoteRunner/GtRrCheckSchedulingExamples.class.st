@@ -7,6 +7,29 @@ Class {
 }
 
 { #category : #examples }
+GtRrCheckSchedulingExamples >> classSideExampleTimeIsFoundByItsStringName [
+	"The class name of a class-side check is a String ('Foo class', as GtExample>>#providerClass name answers); the times keep class names as Symbols.
+	The times only record selectors the class understands, so the check here is a class-side method of GtRrCheckSchedulingTimes"
+
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| schedulingTimes |
+	schedulingTimes := self emptyTimes.
+	schedulingTimes
+		atClassName: 'GtRrCheckSchedulingTimes class'
+		selector: #uniqueInstance
+		add: 3 seconds
+		endTime: DateAndTime now.
+	self assert: (schedulingTimes times keys allSatisfy: #isSymbol).
+	self
+		assert: (schedulingTimes timeForClassName: 'GtRrCheckSchedulingTimes class' selector: #uniqueInstance)
+		equals: 3 seconds.
+	self
+		assert: (schedulingTimes atClassName: 'GtRrCheckSchedulingTimes class') == (schedulingTimes atClassName: #'GtRrCheckSchedulingTimes class').
+	^ schedulingTimes
+]
+
+{ #category : #examples }
 GtRrCheckSchedulingExamples >> emptyTimes [
 	"Answer an empty {{gtClass:GtRrTestSchedulingTimes}} object, confirming that it falls back to the the unknownDurationValue.
 	This example assumes {{gtClass:GtRrSampleExample}} exists."

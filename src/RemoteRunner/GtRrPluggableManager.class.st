@@ -38,6 +38,14 @@ GtRrPluggableManager >> codeSyncManager: anObject [
 	codeSyncManager := anObject
 ]
 
+{ #category : #'api - worker' }
+GtRrPluggableManager >> noWorkersExpectedReason [
+	"Answer a description of why no worker will be able to run a job, or nil if workers may still come.
+	Workers may connect from other machines, so jobs keep waiting"
+
+	^ nil
+]
+
 { #category : #'as yet unclassified' }
 GtRrPluggableManager >> poolSize [
 
@@ -73,6 +81,14 @@ GtRrPluggableManager >> remoteRunner: aGtRemoteRunner [
 	codeSyncManager ifNotNil: [ codeSyncManager remoteRunner: remoteRunner ].
 ]
 
+{ #category : #'startup - shutdown' }
+GtRrPluggableManager >> retryWorkerStartup [
+	"Let the worker manager start workers again after it stopped the restarts.
+	Without a worker manager no worker is restarted by the receiver"
+
+	workerManager ifNotNil: [ workerManager retryWorkerStartup ]
+]
+
 { #category : #accessing }
 GtRrPluggableManager >> serverManager [
 	^ serverManager
@@ -81,12 +97,6 @@ GtRrPluggableManager >> serverManager [
 { #category : #accessing }
 GtRrPluggableManager >> serverManager: anObject [
 	serverManager := anObject
-]
-
-{ #category : #'as yet unclassified' }
-GtRrPluggableManager >> shouldTerminateJobsOnNoWorkers [
-	"Answer a boolean indicating whether jobs should be terminated if the last worker unregisters."
-	^ false
 ]
 
 { #category : #'startup - shutdown' }
@@ -130,6 +140,13 @@ GtRrPluggableManager >> stopInImageWorker [
 	inImageWorker := nil.
 ]
 
+{ #category : #'api - worker' }
+GtRrPluggableManager >> workerAssignedTask: aWorkerConnection [
+	"The runner assigned a task to the supplied worker: from now on its exit is not a failure"
+
+	workerManager ifNotNil: [ workerManager workerAssignedTask: aWorkerConnection ]
+]
+
 { #category : #accessing }
 GtRrPluggableManager >> workerManager [
 	^ workerManager
@@ -138,6 +155,21 @@ GtRrPluggableManager >> workerManager [
 { #category : #accessing }
 GtRrPluggableManager >> workerManager: anObject [
 	workerManager := anObject
+]
+
+{ #category : #'api - worker' }
+GtRrPluggableManager >> workerRestartsStopped [
+	"Answer whether the worker manager stopped restarting workers that keep failing.
+	Without a worker manager no worker is restarted by the runner"
+
+	^ workerManager ifNil: [ false ] ifNotNil: [ workerManager restartsStopped ]
+]
+
+{ #category : #'api - worker' }
+GtRrPluggableManager >> workerStopped: aWorkerConnection [
+	"The runner is stopping the supplied worker on purpose: its exit is not a failure"
+
+	workerManager ifNotNil: [ workerManager workerStopped: aWorkerConnection ]
 ]
 
 { #category : #accessing }
