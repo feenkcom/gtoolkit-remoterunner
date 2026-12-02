@@ -71,7 +71,8 @@ Class {
 		'taskQueue',
 		'changesSyncEvents',
 		'announcementNotifier',
-		'logEmitter'
+		'logEmitter',
+		'sharedAccessWatchdog'
 	],
 	#classInstVars : [
 		'uniqueInstance'
@@ -727,9 +728,8 @@ GtRemoteRunner >> initialize [
 			defaultWorkerTimeout: self workerTimeout;
 			defaultTaskTimeout: self taskTimeout.	"currentlyExecutingJobs is a dictionary of GtRrJobContext keyed by job uid"
 	currentlyExecutingJobs := Dictionary new.	"currentlyExecutingTasks is a dictionary of GtRrTaskContext keyed by task context id"
-	currentlyExecutingTasks := Dictionary new.
-	sharedAccess := Monitor new.
-	"availableWorkers is a SortedCollection of GtRrFutureWorkerTask, sorted by #workerPriority.
+	currentlyExecutingTasks := Dictionary new.	"sharedAccess is a tracked mutex over a Monitor, which tracks its acquisitions for the watchdog, see GtRrTrackedMutex"
+	sharedAccess := GtRrTrackedMutex on: Monitor new.	"availableWorkers is a SortedCollection of GtRrFutureWorkerTask, sorted by #workerPriority.
 	The worker is represented by a GtRrWorkerConnection and is waiting on the semaphore held by the GtRrFutureWorkerTask.
 	Sort the collection ascending and remove the last item to minimise the need for repacking the collection."
 	availableWorkers := SortedCollection sortUsing: #workerPriority ascending.
@@ -1259,12 +1259,25 @@ GtRemoteRunner >> sharedAccess [
 	^ sharedAccess
 ]
 
+{ #category : #accessing }
+GtRemoteRunner >> sharedAccessWatchdog [
+	"Answer the watchdog that reports sharedAccess held too long, see GtRrMutexWatchdog.
+	It is started and stopped with the receiver; configure it, e.g. its maximumHold, or disable it, before starting the receiver"
+
+	^ sharedAccessWatchdog
+		ifNil: [ sharedAccessWatchdog := GtRrMutexWatchdog
+					monitor: self sharedAccess
+					name: 'GtRemoteRunner sharedAccess' ]
+]
+
 { #category : #'api - runner' }
 GtRemoteRunner >> start [
+	"The sharedAccess watchdog starts first, so that it also watches the startup; if the startup fails, it is stopped again"
 
-	self runManagerStartup.
+	self startSharedAccessWatchdog.
+	[ self runManagerStartup.
 	self runJobStartup.
-	runnerStats isRunning: true.
+	runnerStats isRunning: true ] ifCurtailed: [ self stopSharedAccessWatchdog ]
 ]
 
 { #category : #'api - logger' }
@@ -1321,6 +1334,13 @@ GtRemoteRunner >> startLogging [
 	self startLogger: log.
 ]
 
+{ #category : #'api - runner' }
+GtRemoteRunner >> startSharedAccessWatchdog [
+	"Start the receiver's sharedAccess watchdog, unless it is disabled, see GtRrMutexWatchdog>>#start"
+
+	self sharedAccessWatchdog start
+]
+
 { #category : #ui }
 GtRemoteRunner >> state [
 	"Answer a label that represents the overall state of the runner"
@@ -1330,14 +1350,16 @@ GtRemoteRunner >> state [
 
 { #category : #'api - runner' }
 GtRemoteRunner >> stop [
+	"The sharedAccess watchdog stops once the shutdown is done, so that it also watches it, but before the logging, so that its signals are still logged"
 
 	self stopTimeoutManager.
 	self runJobShutdown.
 	self stopRegisteredWorkers.
 	self runManagerShutdown.
+	self stopSharedAccessWatchdog.
 	self stopLogging.
 	self stopAnnouncementNotifier.
-	runnerStats isRunning: self isRunning.
+	runnerStats isRunning: self isRunning
 ]
 
 { #category : #'api - runner' }
@@ -1345,9 +1367,10 @@ GtRemoteRunner >> stopAndQuit [
 	"This is called by the remote runner proxy as part of a two step shut down sequence"
 
 	self runManagerShutdown.
+	self stopSharedAccessWatchdog.
 	self stopLogging.
 	self stopAnnouncementNotifier.
-	SmalltalkImage current snapshot: false andQuit: true.
+	SmalltalkImage current snapshot: false andQuit: true
 ]
 
 { #category : #'api - logger' }
@@ -1396,6 +1419,13 @@ GtRemoteRunner >> stopRegisteredWorkers [
 	GtRrStopRegisteredWorkersCompletedSignal new
 		registeredWorkerCount: registeredWorkers size;
 		emit.
+]
+
+{ #category : #'api - runner' }
+GtRemoteRunner >> stopSharedAccessWatchdog [
+	"Stop the receiver's sharedAccess watchdog, if it has one"
+
+	sharedAccessWatchdog ifNotNil: [ :aWatchdog | aWatchdog stop ]
 ]
 
 { #category : #'api - logger' }
