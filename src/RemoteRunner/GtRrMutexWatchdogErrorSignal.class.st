@@ -1,5 +1,5 @@
 "
-I am emitted by a {{gtClass:GtRrMutexWatchdog}} when an error ends one of its checks, see {{gtMethod:GtRrMutexWatchdog>>#checkGuardedAt:}}. The watchdog carries on with its next check.
+I am emitted by a {{gtClass:GtRrMutexWatchdog}} when an error ends one of its checks, see {{gtMethod:GtRrMutexWatchdog>>#reportError:}}. The watchdog carries on with its next check.
 I carry the error's description and stack, as strings.
 "
 Class {
