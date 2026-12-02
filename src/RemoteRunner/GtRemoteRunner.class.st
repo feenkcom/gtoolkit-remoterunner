@@ -1065,47 +1065,53 @@ GtRemoteRunner >> privateRegisterWorkerWithDetails: aDictionary controlChannelAv
 GtRemoteRunner >> privateTaskDone: aTaskContextId workerId: workerId jobId: jobId taskId: taskId executionData: aGtRrWorkerExecutionData result: aResult [
 	"Process the supplied task results.
 	Must be called within sharedAccess."
-	| taskContext |
 
-	taskContext := currentlyExecutingTasks removeKey: aTaskContextId ifAbsent: [].
-	"If the task hasn't been found, assumed that it was terminated and move on"
-	taskContext ifNotNil: [ | retryTasks |
-		registeredWorkers at: workerId ifPresent: [ :worker | 
-			worker registerHeartbeat.
-			taskContext task executionData workerAttributes: worker attributes ].
-		runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
-		taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
-		taskContext result: aResult.
-		retryTasks := taskContext retryTasks.
-		taskContext markTaskCompleted.
-		(retryTasks isNotEmpty and: [ registeredWorkers isNotEmpty ]) ifTrue:
-			[ self queueTasksFirst: retryTasks jobContext: taskContext jobContext ].
-		self announce: taskContext taskCompletedAnnouncement.
-		self checkJobCompleted: taskContext ].
-	self taskCompletedForWorkerId: workerId.
+	| taskContext |
+	taskContext := currentlyExecutingTasks removeKey: aTaskContextId ifAbsent: [  ].	"If the task hasn't been found, assumed that it was terminated and move on"
+	taskContext
+		ifNotNil: [ | retryTasks |
+			registeredWorkers
+				at: workerId
+				ifPresent: [ :worker | 
+					worker registerHeartbeat.
+					taskContext task executionData workerAttributes: worker attributes ].
+			runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
+			taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
+			taskContext result: aResult.
+			retryTasks := (registeredWorkers isNotEmpty
+					and: [ self isRunning and: [ taskContext jobContext isStarted ] ])
+					ifTrue: [ taskContext retryTasks ]
+					ifFalse: [ #() ].
+			taskContext retryTasks: retryTasks.
+			taskContext markTaskCompleted.
+			retryTasks isNotEmpty
+				ifTrue: [ self queueTasksFirst: retryTasks jobContext: taskContext jobContext ].
+			self announce: taskContext taskCompletedAnnouncement.
+			self checkJobCompleted: taskContext ].
+	self taskCompletedForWorkerId: workerId
 ]
 
 { #category : #private }
 GtRemoteRunner >> privateTaskFailed: aTaskContextId workerId: workerId executionData: aGtRrWorkerExecutionData [
 	"Mark the specified task as failed and retry if required.
 	Must be called within sharedAccess"
-	| taskContext retryTasks registeredAvailable |
 
-	taskContext := currentlyExecutingTasks 
-		removeKey: aTaskContextId 
-		ifAbsent: [ ^ self ].
+	| taskContext retryTasks registeredAvailable |
+	taskContext := currentlyExecutingTasks
+			removeKey: aTaskContextId
+			ifAbsent: [ ^ self ].
 	runnerStats currentlyExecutingTaskCount: currentlyExecutingTasks size.
 	taskContext task executionData updateFromWorker: aGtRrWorkerExecutionData.
 	retryTasks := taskContext retryTasks.
 	registeredAvailable := registeredWorkers isNotEmpty.
-	(retryTasks isEmpty or: [ registeredAvailable not ]) ifTrue:
-		[ taskContext markTaskFailed.
-		self announce: taskContext taskFailedAnnouncement. ]
-	ifFalse:
-		[ self queueTasksFirst: retryTasks jobContext: taskContext jobContext.
-		taskContext quietlyCancelTask. ].
+	(retryTasks isEmpty or: [ registeredAvailable not ])
+		ifTrue: [ taskContext retryTasks: #().
+			taskContext markTaskFailed.
+			self announce: taskContext taskFailedAnnouncement ]
+		ifFalse: [ self queueTasksFirst: retryTasks jobContext: taskContext jobContext.
+			taskContext quietlyCancelTask ].
 	self checkJobCompleted: taskContext.
-	self taskCompletedForWorkerId: workerId.
+	self taskCompletedForWorkerId: workerId
 ]
 
 { #category : #private }
@@ -1498,21 +1504,21 @@ GtRemoteRunner >> stopWorkerId: workerId reason: aString [
 { #category : #'api - jobs' }
 GtRemoteRunner >> submitJob: aGtRrJob [
 	"Add the supplied job to the queue.
-	Start execution as soon as possible.
+	Start execution as soon as possible, or cancel it if no worker can run it.
 	The tasks are submitted outside sharedAccess, each task takes it separately, so that workers can register and report results during the submission.
 	If the submission is curtailed (error or process termination) the job is terminated with error details, the error is still passed to the caller."
+
 	| jobContext curtailingErrorDetails |
-	jobContext := self critical: [self startJob: aGtRrJob].
-	
-	[
-	[[jobContext submitTasks] on: Error
-		do: 
-			[:ex |
+	jobContext := self critical: [ self startJob: aGtRrJob ].
+	[ [ [ self terminateJobsOnNoWorkers.
+	jobContext submitTasks ]
+		on: Error
+		do: [ :ex | 
 			curtailingErrorDetails := GtRrErrorDetails fromException: ex.
-			ex pass]]
-			ifCurtailed: [jobContext terminateCurtailedSubmission: curtailingErrorDetails]]
-			ensure: [self critical: [self completeJobSubmission: jobContext]].
-	^aGtRrJob
+			ex pass ] ]
+		ifCurtailed: [ jobContext terminateCurtailedSubmission: curtailingErrorDetails ] ]
+		ensure: [ self critical: [ self completeJobSubmission: jobContext ] ].
+	^ aGtRrJob
 ]
 
 { #category : #'api - jobs' }

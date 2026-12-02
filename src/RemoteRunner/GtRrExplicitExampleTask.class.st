@@ -98,14 +98,16 @@ GtRrExplicitExampleTask >> numberOfChecks [
 	^ checkNames size
 ]
 
+{ #category : #retrying }
+GtRrExplicitExampleTask >> retryTaskForExampleNamed: aCheckName [
+	^ self copy examples: {aCheckName}
+]
+
 { #category : #accessing }
 GtRrExplicitExampleTask >> splitTestsIn: aGtRrTaskContext [
-	"Answer a collection of tasks which need to be retried and in which each task has only 1 check from the receiver.
-	If the receiver has errors (the task overall failed), retry all unsuccessful checks.
-	Once a definition of flaky tests has been added: If the receiver succeeded, retry failing flaky checks."
+	"Split examples into single-check retry tasks. A task-level error retries all named checks. When the task returns results, retry only failed and errored examples if enabled."
 
-	self hasErrors ifFalse: [ ^ #() ].
-	checkNames size = 1 ifTrue: [ ^ { self copy } ].
-	^ checkNames collect: [ :example |
-		self copy examples: { example } ].
+	self hasErrors ifFalse: [ ^ self splitFailingExamples ].
+	checkNames size = 1 ifTrue: [ ^ {self copy} ].
+	^ checkNames collect: [ :each | self retryTaskForExampleNamed: each ]
 ]
