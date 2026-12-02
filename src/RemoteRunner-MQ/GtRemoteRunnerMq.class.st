@@ -92,10 +92,10 @@ GtRemoteRunnerMq >> port: aString [
 
 { #category : #private }
 GtRemoteRunnerMq >> taskCompletedForWorkerId: workerId [
-
-	(jobStartupAndShutdown finishedWithWorkerId: workerId) ifTrue:
-		[ runnerStats updateAvailableWorkerCounts: availableWorkers.
-		self stopWorkerId: workerId reason: 'Finished with worker' ].
+	(self isFinishedWithWorkerId: workerId)
+		ifTrue: 
+			[runnerStats updateAvailableWorkerCounts: availableWorkers.
+			self stopWorkerId: workerId reason: 'Finished with worker']
 ]
 
 { #category : #testing }
