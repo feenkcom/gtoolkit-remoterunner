@@ -355,14 +355,17 @@ GtRrWorker >> defaultLogDir [
 	^ 'workerLogs'
 ]
 
-{ #category : #'as yet unclassified' }
+{ #category : #starting }
 GtRrWorker >> enableStrictSymbolComparison [
-	"Disabled for now: workers should not switch the image they run in to strict String/Symbol comparison.
-	To enable it again, uncomment the pragma and the statement:
+	"A command line worker started with --strictSymbolComparison (GtRrWorkerManager passes it when the runner compares strictly)
+	compares Strings and Symbols strictly. The worker runs the image file, which may have been saved before strict comparison was
+	enabled in the runner, so enable it first"
 
 	<gtWorkerStartupScript>
-
-	GtStrictSymbolComparisonFlag setStrictComparison"
+	(self isStrictSymbolComparisonRequestedBy: GtStrictSymbolComparisonFlag commandLineArguments)
+		ifFalse: [ ^ self ].
+	GtStrictSymbolInstallation new enableStrictSymbolComparison.
+	GtStrictSymbolComparisonFlag setStrictComparison
 ]
 
 { #category : #accessing }
@@ -405,6 +408,15 @@ GtRrWorker >> isRunning [
 	^ connectionStrategy isNotNil and: [ 
 		readProcess isNotNil and: [ 
 		readProcess isTerminated not ] ]
+]
+
+{ #category : #testing }
+GtRrWorker >> isStrictSymbolComparisonRequestedBy: aCollectionOfStrings [
+	"Answer whether the command line arguments are those of a worker that should compare Strings and Symbols strictly.
+	Only a command line worker: the startup scripts also run in the image, e.g. GtRrWorkerExamples>>#workerStartupScripts"
+
+	^ (aCollectionOfStrings includes: GtRrWorkerClapCommand commandLineName asString)
+		and: [ GtStrictSymbolComparisonFlag isRequestedByArguments: aCollectionOfStrings ]
 ]
 
 { #category : #accessing }

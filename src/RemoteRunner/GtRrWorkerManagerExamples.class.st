@@ -1916,6 +1916,32 @@ GtRrWorkerManagerExamples >> stoppedWorkersAwaitingReplacementKeepJobs [
 ]
 
 { #category : #examples }
+GtRrWorkerManagerExamples >> strictRunnerPassesStrictSymbolComparisonToWorkers [
+	"Local workers get --strictSymbolComparison when the runner compares Strings and Symbols strictly, once"
+
+	<gtExample>
+	<return: #GtRrWorkerManager>
+	| workerManager normalArguments strictArguments |
+	workerManager := self workerManagerWithPoolSize: 1.
+	workerManager remoteIpAddress: '7084'.
+	normalArguments := GtStrictSymbolComparisonFlag
+			useStrictComparison: false
+			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
+	strictArguments := GtStrictSymbolComparisonFlag
+			useStrictComparison: true
+			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
+	self deny: (normalArguments includes: '--strictSymbolComparison').
+	self assert: (strictArguments occurrencesOf: '--strictSymbolComparison') equals: 1.
+	self assert: (strictArguments copyWithout: '--strictSymbolComparison') asArray equals: normalArguments asArray.
+	workerManager addArguments: #('--strictSymbolComparison').
+	strictArguments := GtStrictSymbolComparisonFlag
+			useStrictComparison: true
+			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
+	self assert: (strictArguments occurrencesOf: '--strictSymbolComparison') equals: 1.
+	^ workerManager
+]
+
+{ #category : #examples }
 GtRrWorkerManagerExamples >> taskAssignmentReachesTheWorkerManager [
 	"Assigning a task to a worker tells the worker manager, so the worker's exit is not a failure.
 	An in-image worker stands in for the local worker process with index 1.

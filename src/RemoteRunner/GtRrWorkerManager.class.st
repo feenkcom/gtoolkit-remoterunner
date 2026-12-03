@@ -91,6 +91,15 @@ GtRrWorkerManager >> addOrRemoveWorkers [
 						ifTrue: [ self removeWorkers: currentSize - poolSize - notStarted ] ] ]
 ]
 
+{ #category : #private }
+GtRrWorkerManager >> addStrictSymbolComparisonArgumentTo: aCollectionOfArguments [
+	"Workers compare Strings and Symbols strictly when the runner does, see GtRrWorker>>#enableStrictSymbolComparison"
+
+	(Symbol strictComparison
+		and: [ (aCollectionOfArguments includes: '--strictSymbolComparison') not ])
+			ifTrue: [ aCollectionOfArguments add: '--strictSymbolComparison' ]
+]
+
 { #category : #accessing }
 GtRrWorkerManager >> addVmArguments: aCollection [
 
@@ -729,6 +738,7 @@ GtRrWorkerManager >> newWorkerLocalProcessArgumentsFor: someSettings index: aStr
 				add: '--changesFile';
 				add: changesFile ].
 	args addAll: additionalArguments.
+	self addStrictSymbolComparisonArgumentTo: args.
 	args
 		add: '--attribute';
 		add: 'gtRrWorkerIndex';
