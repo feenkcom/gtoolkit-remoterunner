@@ -93,11 +93,15 @@ GtRrWorkerManager >> addOrRemoveWorkers [
 
 { #category : #private }
 GtRrWorkerManager >> addStrictSymbolComparisonArgumentTo: aCollectionOfArguments [
-	"Workers compare Strings and Symbols strictly when the runner does, see GtRrWorker>>#enableStrictSymbolComparison"
+	"Workers compare Strings and Symbols strictly when the runner does (GtRrWorker>>#enableStrictSymbolComparison).
+	The request is an attribute: the image file of a worker may be older than the runner's code and not know a newer command line flag"
 
 	(Symbol strictComparison
-		and: [ (aCollectionOfArguments includes: '--strictSymbolComparison') not ])
-			ifTrue: [ aCollectionOfArguments add: '--strictSymbolComparison' ]
+		and: [ (aCollectionOfArguments includes: GtRrWorker strictSymbolComparisonAttributeName) not ])
+			ifTrue: [ aCollectionOfArguments
+					add: '--attribute';
+					add: GtRrWorker strictSymbolComparisonAttributeName;
+					add: 'true' ]
 ]
 
 { #category : #accessing }

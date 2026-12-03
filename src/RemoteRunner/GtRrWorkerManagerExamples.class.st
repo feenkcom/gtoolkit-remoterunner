@@ -1917,27 +1917,33 @@ GtRrWorkerManagerExamples >> stoppedWorkersAwaitingReplacementKeepJobs [
 
 { #category : #examples }
 GtRrWorkerManagerExamples >> strictRunnerPassesStrictSymbolComparisonToWorkers [
-	"Local workers get --strictSymbolComparison when the runner compares Strings and Symbols strictly, once"
+	"Local workers get the attribute strictSymbolComparison when the runner compares Strings and Symbols strictly, once"
 
 	<gtExample>
 	<return: #GtRrWorkerManager>
-	| workerManager normalArguments strictArguments |
+	| workerManager normalArguments strictArguments attribute |
 	workerManager := self workerManagerWithPoolSize: 1.
 	workerManager remoteIpAddress: '7084'.
+	attribute := #('--attribute' 'strictSymbolComparison' 'true').
 	normalArguments := GtStrictSymbolComparisonFlag
 			useStrictComparison: false
 			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
 	strictArguments := GtStrictSymbolComparisonFlag
 			useStrictComparison: true
 			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
-	self deny: (normalArguments includes: '--strictSymbolComparison').
-	self assert: (strictArguments occurrencesOf: '--strictSymbolComparison') equals: 1.
-	self assert: (strictArguments copyWithout: '--strictSymbolComparison') asArray equals: normalArguments asArray.
-	workerManager addArguments: #('--strictSymbolComparison').
+	self deny: (normalArguments includes: 'strictSymbolComparison').
+	self assert: (strictArguments occurrencesOf: 'strictSymbolComparison') equals: 1.
+	self
+		assert: (strictArguments
+				copyFrom: (strictArguments indexOf: 'strictSymbolComparison') - 1
+				to: (strictArguments indexOf: 'strictSymbolComparison') + 1) asArray
+		equals: attribute.
+	self assert: strictArguments size equals: normalArguments size + 3.
+	workerManager addArguments: attribute.
 	strictArguments := GtStrictSymbolComparisonFlag
 			useStrictComparison: true
 			during: [ workerManager newWorkerLocalProcessArgumentsFor: workerManager settings index: '1' ].
-	self assert: (strictArguments occurrencesOf: '--strictSymbolComparison') equals: 1.
+	self assert: (strictArguments occurrencesOf: 'strictSymbolComparison') equals: 1.
 	^ workerManager
 ]
 

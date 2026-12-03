@@ -104,6 +104,13 @@ GtRrWorker class >> stompMqQueueNames [
 	^ 'stompMqQueueNames'
 ]
 
+{ #category : #accessing }
+GtRrWorker class >> strictSymbolComparisonAttributeName [
+	"The attribute with which GtRrWorkerManager asks a worker to compare Strings and Symbols strictly"
+
+	^ 'strictSymbolComparison'
+]
+
 { #category : #observer }
 GtRrWorker >> addObserver [
 	^self connectDuring: [:application |
@@ -357,12 +364,12 @@ GtRrWorker >> defaultLogDir [
 
 { #category : #starting }
 GtRrWorker >> enableStrictSymbolComparison [
-	"A command line worker started with --strictSymbolComparison (GtRrWorkerManager passes it when the runner compares strictly)
-	compares Strings and Symbols strictly. The worker runs the image file, which may have been saved before strict comparison was
-	enabled in the runner, so enable it first"
+	"Compare Strings and Symbols strictly in a worker of a runner that does (GtRrWorkerManager sets the attribute strictSymbolComparison),
+	or in a command line worker started with --strictSymbolComparison. The worker runs the image file, which may have been saved before
+	strict comparison was enabled in the runner, so enable it first"
 
 	<gtWorkerStartupScript>
-	(self isStrictSymbolComparisonRequestedBy: GtStrictSymbolComparisonFlag commandLineArguments)
+	(self isStrictSymbolComparisonRequestedByArguments: GtStrictSymbolComparisonFlag commandLineArguments)
 		ifFalse: [ ^ self ].
 	GtStrictSymbolInstallation new enableStrictSymbolComparison.
 	GtStrictSymbolComparisonFlag setStrictComparison
@@ -411,12 +418,14 @@ GtRrWorker >> isRunning [
 ]
 
 { #category : #testing }
-GtRrWorker >> isStrictSymbolComparisonRequestedBy: aCollectionOfStrings [
-	"Answer whether the command line arguments are those of a worker that should compare Strings and Symbols strictly.
-	Only a command line worker: the startup scripts also run in the image, e.g. GtRrWorkerExamples>>#workerStartupScripts"
+GtRrWorker >> isStrictSymbolComparisonRequestedByArguments: aCollectionOfStrings [
+	"Answer whether the worker should compare Strings and Symbols strictly: its attribute strictSymbolComparison is 'true', or it is a
+	command line worker whose arguments include --strictSymbolComparison. Only a command line worker: the startup scripts also run in
+	the image, e.g. GtRrWorkerExamples>>#workerStartupScripts"
 
-	^ (aCollectionOfStrings includes: GtRrWorkerClapCommand commandLineName asString)
-		and: [ GtStrictSymbolComparisonFlag isRequestedByArguments: aCollectionOfStrings ]
+	^ (attributes at: self class strictSymbolComparisonAttributeName ifAbsent: [ nil ]) = 'true'
+		or: [ (aCollectionOfStrings includes: GtRrWorkerClapCommand commandLineName asString)
+				and: [ GtStrictSymbolComparisonFlag isRequestedByArguments: aCollectionOfStrings ] ]
 ]
 
 { #category : #accessing }

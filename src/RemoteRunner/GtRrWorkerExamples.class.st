@@ -190,22 +190,27 @@ GtRrWorkerExamples >> pharoDebugLog [
 ]
 
 { #category : #examples }
-GtRrWorkerExamples >> strictSymbolComparisonIsRequestedOnlyForCommandLineWorkers [
-	"GtRrWorker>>#enableStrictSymbolComparison enables strict comparison only in a command line worker started with --strictSymbolComparison"
+GtRrWorkerExamples >> strictSymbolComparisonIsRequestedByTheAttributeOrTheCommandLine [
+	"GtRrWorker>>#enableStrictSymbolComparison enables strict comparison in a worker whose attribute strictSymbolComparison is 'true'
+	(set by GtRrWorkerManager), or in a command line worker started with --strictSymbolComparison"
 
 	<gtExample>
 	<return: #GtRrWorker>
 	| worker |
 	worker := GtRrWorker new.
 	self
+		deny: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084')).
+	self
 		assert: (worker
-				isStrictSymbolComparisonRequestedBy: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084' '--strictSymbolComparison')).
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084' '--strictSymbolComparison')).
 	self
 		deny: (worker
-				isStrictSymbolComparisonRequestedBy: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084')).
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' '--interactive' '--strictSymbolComparison')).
+	worker attributes at: 'strictSymbolComparison' put: 'true'.
 	self
-		deny: (worker
-				isStrictSymbolComparisonRequestedBy: #('GlamorousToolkit.image' '--interactive' '--strictSymbolComparison')).
+		assert: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084')).
 	^ worker
 ]
 
