@@ -33,6 +33,23 @@ GtRrSerialisationExamples >> classSideTestCaseResultCheckName [
 ]
 
 { #category : #examples }
+GtRrSerialisationExamples >> classSideTestCaseResultIsAnExample [
+	"The result of a class-side example ('Foo class') is a GT example and not an SUnit test; the coder's remote run of examples
+	(GtPharoRemoteTestSuiteStream) asks this of every result"
+
+	<gtExample>
+	<return: #PharoLinkTestCasePass>
+	| result |
+	result := PharoLinkTestCasePass
+			className: 'GtSplitCascadesRefactoring class'
+			selector: #exampleWithVariableReceiver
+			startTimestamp: DateAndTime now.
+	self assert: result isGtExample.
+	self assert: result isSUnitTestCase not.
+	^ result
+]
+
+{ #category : #examples }
 GtRrSerialisationExamples >> gtRrClassExampleTask [
 	"Demonstrate (de)serialising a GtRrClassExampleTask and its result"
 
