@@ -135,6 +135,9 @@ TGtRrWorkersExamplesReportViews >> gtViewMachineFreeMemoryEvolutionFor: aView [
 
 { #category : #'gt - extensions' }
 TGtRrWorkersExamplesReportViews >> gtViewTasksExecutionTimelineListFor: aView [
+	"Show task duration per worker.
+	Flag any task red if the task takes more than 5 seconds longer than earlier tasks (see 
+		GtRrWorkerExamplesReport>>#isTaskCorrectlyScheduledUsingWorkerTimesAtIndex:inGroup:)."
 	<gtView>
 	
 	^ aView explicit
