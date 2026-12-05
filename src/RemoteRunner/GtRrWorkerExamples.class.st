@@ -131,6 +131,24 @@ GtRrWorkerExamples >> commandLineWithStrategy [
 ]
 
 { #category : #examples }
+GtRrWorkerExamples >> commandLineWithStrictSymbolComparison [
+	"The worker command line accepts --strictSymbolComparison, which GtRrWorkerManager passes when the runner compares strictly"
+
+	<gtExample>
+	<return: #ClapNamedMatch>
+	| commandLine |
+	commandLine := GtRrWorkerClapCommand commandLineCommand
+			match: #('remoteRunnerWorker' '--serverSocketAddress' '7084' '--strictSymbolComparison').
+	self assert: commandLine context allValidations isSuccess.
+	self
+		assert: (commandLine
+				at: #strictSymbolComparison
+				ifPresent: [ true ]
+				ifAbsent: [ false ]).
+	^ commandLine
+]
+
+{ #category : #examples }
 GtRrWorkerExamples >> commandLineWithoutAttributes [
 	"Demonstrate parsing the Remote Runner Worker command line"
 	<gtExample>
@@ -169,6 +187,31 @@ GtRrWorkerExamples >> pharoDebugLog [
 				self
 					assert: pharoDebugLogDir ~= dir
 					description: [ 'PharoDebug.log is in ' , dir fullName ] ] ]
+]
+
+{ #category : #examples }
+GtRrWorkerExamples >> strictSymbolComparisonIsRequestedByTheAttributeOrTheCommandLine [
+	"GtRrWorker>>#enableStrictSymbolComparison enables strict comparison in a worker whose attribute strictSymbolComparison is 'true'
+	(set by GtRrWorkerManager), or in a command line worker started with --strictSymbolComparison"
+
+	<gtExample>
+	<return: #GtRrWorker>
+	| worker |
+	worker := GtRrWorker new.
+	self
+		deny: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084')).
+	self
+		assert: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084' '--strictSymbolComparison')).
+	self
+		deny: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' '--interactive' '--strictSymbolComparison')).
+	worker attributes at: 'strictSymbolComparison' put: 'true'.
+	self
+		assert: (worker
+				isStrictSymbolComparisonRequestedByArguments: #('GlamorousToolkit.image' 'clap' 'remoteRunnerWorker' '--serverSocketAddress' '7084')).
+	^ worker
 ]
 
 { #category : #private }

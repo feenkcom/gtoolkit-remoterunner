@@ -223,7 +223,7 @@ GtRrAbstractExamplesTask >> taskNotExecutedResult [
 
 	^ self checkNames collect: [ :assoc |
 		(PharoLinkTestCaseError
-			className: assoc key asSymbol 
+			className: (PharoLinkTestCaseAnnouncement checkClassNameFor: assoc key)
 			selector: assoc value asSymbol
 			startTimestamp: executionData startTime)
 		  	initializeExceptionClass: GtRrUnableToCompleteTestError

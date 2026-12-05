@@ -7,6 +7,49 @@ Class {
 }
 
 { #category : #examples }
+GtRrSerialisationExamples >> classSideTestCaseResultCheckName [
+	"Demonstrate (de)serialising the result of a class-side example as a worker sends it back (LeJsonV4):
+	the class name of a metaclass stays a String, as in the check name of the local check (GtRrExamplesTask>>#checkNames)"
+
+	<gtExample>
+	<return: #PharoLinkTestCasePass>
+	| example checkName result deserialized results |
+	example := (GtSplitCascadesRefactoring class >> #exampleWithVariableReceiver) gtExample.
+	checkName := example receiverClass name -> example selector.
+	result := PharoLinkTestCasePass
+			className: example receiverClass name
+			selector: example selector
+			startTimestamp: DateAndTime now.
+	deserialized := LeJsonV4 uniqueInstance
+			deserialize: (LeJsonV4 uniqueInstance serialize: result) readStream.
+	self assert: deserialized testCaseClassName equals: 'GtSplitCascadesRefactoring class'.
+	self assert: deserialized testCaseClassName isSymbol not.
+	self assert: deserialized checkName equals: checkName.
+	self assert: deserialized equals: result.
+	results := Dictionary new.
+	results at: checkName put: nil.
+	self assert: (results includesKey: deserialized checkName).
+	^ deserialized
+]
+
+{ #category : #examples }
+GtRrSerialisationExamples >> classSideTestCaseResultIsAnExample [
+	"The result of a class-side example ('Foo class') is a GT example and not an SUnit test; the coder's remote run of examples
+	(GtPharoRemoteTestSuiteStream) asks this of every result"
+
+	<gtExample>
+	<return: #PharoLinkTestCasePass>
+	| result |
+	result := PharoLinkTestCasePass
+			className: 'GtSplitCascadesRefactoring class'
+			selector: #exampleWithVariableReceiver
+			startTimestamp: DateAndTime now.
+	self assert: result isGtExample.
+	self assert: result isSUnitTestCase not.
+	^ result
+]
+
+{ #category : #examples }
 GtRrSerialisationExamples >> gtRrClassExampleTask [
 	"Demonstrate (de)serialising a GtRrClassExampleTask and its result"
 

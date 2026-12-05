@@ -32,6 +32,27 @@ GtRrTaskExamples >> compoundTask [
 ]
 
 { #category : #examples }
+GtRrTaskExamples >> notExecutedResultsHaveTheCheckNames [
+	"The error results of checks that were not run have the names of the checks, also for a class-side example ('Foo class' is a String):
+	the releaser finds them by these names (GtRlChecksRunnerRetryStrategy>>#finalWorkerResultsFor:)"
+
+	<gtExample>
+	<return: #GtRrExplicitExampleTask>
+	| task results |
+	task := GtRrExplicitExampleTask
+			exampleNames: {'GtSplitCascadesRefactoring class' -> #exampleWithVariableReceiver.
+					#BlSpaceExamples -> #emptySpace}.
+	task executionData startTime: DateAndTime now.
+	results := task taskNotExecutedResult.
+	self
+		assert: (results collect: [ :each | each checkName ]) asArray
+		equals: task checkNames asArray.
+	self assert: results first checkName key isSymbol not.
+	self assert: results last checkName key isSymbol.
+	^ task
+]
+
+{ #category : #examples }
 GtRrTaskExamples >> pharoDebugLogInspector [
 	"Answer a GtPharoDebugLogInspector for a task with errors"
 	<gtExample>
