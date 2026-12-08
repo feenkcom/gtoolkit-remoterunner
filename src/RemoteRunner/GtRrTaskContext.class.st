@@ -458,24 +458,25 @@ GtRrTaskContext >> terminateTask [
 GtRrTaskContext >> terminateTaskBecause: aString [
 	"Terminate the receiver with aString as the error message.
 	Despite being in the GtRrTaskContext, this represents a worker timeout"
+
 	| executionData |
-	task state: #terminating.
-	"If the worker has timed out its state is unknown,
+	(#(completed cancelled terminated) includes: task state) ifTrue: [ ^ self ].
+	task state: #terminating.	"If the worker has timed out its state is unknown,
 	simply close the connection."
-	self workerConnection ifNotNil: [:connection | connection stop].
-	executionData := (GtRrWorkerExecutionData new)
-				startTime: task startTime;
-				endTime: task endTime;
-				resourceReport: task executionData resourceReport;
-				errorDetails: ((GtRrErrorDetails new)
-							errorMessage: aString;
-							setTrace;
-							yourself);
-				additionalData: task executionData additionalData.
+	self workerConnection ifNotNil: [ :connection | connection stop ].
+	executionData := GtRrWorkerExecutionData new
+			startTime: task startTime;
+			endTime: task endTime;
+			resourceReport: task executionData resourceReport;
+			errorDetails: (GtRrErrorDetails new
+					errorMessage: aString;
+					setTrace;
+					yourself);
+			additionalData: task executionData additionalData.
 	self remoteRunner
 		taskFailed: self taskContextId
 		workerId: (self workerConnection
-				ifNotNil: [:connection | connection workerId])
+				ifNotNil: [ :connection | connection workerId ])
 		jobId: jobContext jobId
 		taskId: self taskId
 		executionData: executionData.
