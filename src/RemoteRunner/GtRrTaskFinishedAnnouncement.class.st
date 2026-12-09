@@ -9,11 +9,9 @@ Class {
 
 { #category : #'instance creation' }
 GtRrTaskFinishedAnnouncement class >> fromStonDictionary: aDictionary [
-
 	^ (super fromStonDictionary: aDictionary)
-		task: (aDictionary at: #retryTaskInfo);
+		retryTaskInfo: (aDictionary at: #retryTaskInfo);
 		yourself
-
 ]
 
 { #category : #'as yet unclassified' }
