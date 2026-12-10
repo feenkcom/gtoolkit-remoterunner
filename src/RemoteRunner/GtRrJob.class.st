@@ -15,7 +15,6 @@ Class {
 	#instVars : [
 		'results',
 		'announcer',
-		'id',
 		'state',
 		'startTime',
 		'endTime',
@@ -27,7 +26,8 @@ Class {
 		'creationTime',
 		'exceptionHandlingStrategy',
 		'properties',
-		'processingErrors'
+		'processingErrors',
+		'jobId'
 	],
 	#classVars : [
 		'JobIdCounter'
@@ -394,13 +394,13 @@ GtRrJob >> hasSubscriber: anObject [
 GtRrJob >> id [
 
 	self deprecated: 'Use #jobId instead'.
-	^ id
+	^ jobId
 ]
 
 { #category : #'private - serialization' }
 GtRrJob >> id: anObject [
 	self deprecated: 'Use #jobId: instead'.
-	id := anObject
+	jobId := anObject
 ]
 
 { #category : #'properties - testing' }
@@ -455,13 +455,13 @@ GtRrJob >> job [
 
 { #category : #accessing }
 GtRrJob >> jobId [
-	^ id
+	^ jobId
 ]
 
 { #category : #accessing }
 GtRrJob >> jobId: aUuidString [
 
-	id := aUuidString
+	jobId := aUuidString
 ]
 
 { #category : #accessing }
@@ -648,7 +648,7 @@ GtRrJob >> removeSubscription: subscription [
 { #category : #initialization }
 GtRrJob >> reset [
 
-	id := self class newJobId.
+	jobId := self class newJobId.
 	results := OrderedCollection new.
 	errorCount := 0.
 	state := #notStarted.
