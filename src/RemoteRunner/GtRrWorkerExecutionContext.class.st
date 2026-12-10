@@ -126,17 +126,16 @@ GtRrWorkerExecutionContext >> stop [
 
 { #category : #'start-stop' }
 GtRrWorkerExecutionContext >> stopExecution [
-
-	( executionProcess isTerminating or: [ executionProcess isTerminated ]) ifFalse:
-		[ executionProcess signalException:
-			GtRrWorkerTerminationNotification new ]
+	executionProcess ifNil: [ ^ self ].
+	(executionProcess isTerminating or: [ executionProcess isTerminated ])
+		ifFalse: [ executionProcess signalException: GtRrWorkerTerminationNotification new ]
 ]
 
 { #category : #'start-stop' }
 GtRrWorkerExecutionContext >> stopTimeout [
-
-	( timeoutProcess isTerminating or: [ timeoutProcess isTerminated ]) ifFalse:
-		[ timeoutProcess terminate ].
+	timeoutProcess ifNil: [ ^ self ].
+	(timeoutProcess isTerminating or: [ timeoutProcess isTerminated ])
+		ifFalse: [ timeoutProcess terminate ]
 ]
 
 { #category : #accessing }
