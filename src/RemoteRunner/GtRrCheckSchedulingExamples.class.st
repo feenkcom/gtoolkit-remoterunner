@@ -30,6 +30,21 @@ GtRrCheckSchedulingExamples >> classSideExampleTimeIsFoundByItsStringName [
 ]
 
 { #category : #examples }
+GtRrCheckSchedulingExamples >> emptySchedulingTimesWhenNeitherFileCanBeLoaded [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file loadedTimes |
+	file := FileSystem memory / 'scheduling.times.json'.
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self assert: loadedTimes class equals: GtRrCheckSchedulingTimes.
+	self assert: loadedTimes times isEmpty.
+	self
+		deny: loadedTimes
+		identicalTo: (GtRrCheckSchedulingTimes loadFromFileWithFallback: file).
+	^ loadedTimes
+]
+
+{ #category : #examples }
 GtRrCheckSchedulingExamples >> emptyTimes [
 	"Answer an empty {{gtClass:GtRrTestSchedulingTimes}} object, confirming that it falls back to the the unknownDurationValue.
 	This example assumes {{gtClass:GtRrSampleExample}} exists."
@@ -45,6 +60,82 @@ GtRrCheckSchedulingExamples >> emptyTimes [
 		equals: GtRrCheckScheduler defaultTaskDuration.
 
 	^ testSchedulingTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> missingSchedulingTimesFileWithBackup [
+	<gtExample>
+	<return: #FileReference>
+	| file |
+	file := FileSystem memory / 'scheduling.times.json'.
+	self classSideExampleTimeIsFoundByItsStringName
+		saveToFile: file parent / 'scheduling.times.bak'.
+	self deny: file exists.
+	^ file
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> savingAfterRecoveringFromDirectoryPreservesBackup [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file backup backupContents loadedTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	file ensureCreateDirectory.
+	backup := file withExtension: 'bak'.
+	backupContents := backup contents.
+
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self
+		assert: (loadedTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	self assert: file isDirectory.
+
+	self should: [ self emptyTimes saveToFile: file ] raise: Error.
+	self assert: file isDirectory.
+	self assert: backup contents equals: backupContents.
+	^ loadedTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> savingAfterRecoveryPreservesBackup [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file backedUpTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	file writeStreamDo: [ :stream | stream nextPutAll: '{' ].
+	GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+
+	self emptyTimes saveToFile: file.
+
+	self assert: (GtRrCheckSchedulingTimes loadFromFile: file) times isEmpty.
+	backedUpTimes := GtRrCheckSchedulingTimes
+			loadFromFile: (file withExtension: 'bak').
+	self
+		assert: (backedUpTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	^ backedUpTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> savingWithCorruptPrimaryPreservesBackup [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file backup backupContents loadedTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	file writeStreamDo: [ :stream | stream nextPutAll: '{' ].
+	backup := file withExtension: 'bak'.
+	backupContents := backup contents.
+
+	self emptyTimes saveToFile: file.
+
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFile: file.
+	self assert: loadedTimes times isEmpty.
+	self assert: backup contents equals: backupContents.
+	^ loadedTimes
 ]
 
 { #category : #examples }
@@ -76,6 +167,75 @@ GtRrCheckSchedulingExamples >> scheduleSampleExamples [
 	tasks do: [ :task | self assert: task checkNames size equals: 1 ].
 
 	^ tasks
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> schedulingTimesLoadedFromBackupWhenPrimaryHasWrongType [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file loadedTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	file writeStreamDo: [ :stream | stream nextPutAll: '{}' ].
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self
+		assert: (loadedTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	self deny: file exists.
+	^ loadedTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> schedulingTimesLoadedFromBackupWhenPrimaryIsCorrupt [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file loadedTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	file writeStreamDo: [ :stream | stream nextPutAll: '{' ].
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self
+		assert: (loadedTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	self deny: file exists.
+	^ loadedTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> schedulingTimesLoadedFromBackupWhenPrimaryIsMissing [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file loadedTimes |
+	file := self missingSchedulingTimesFileWithBackup.
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self
+		assert: (loadedTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	^ loadedTimes
+]
+
+{ #category : #examples }
+GtRrCheckSchedulingExamples >> schedulingTimesLoadedFromPrimary [
+	<gtExample>
+	<return: #GtRrCheckSchedulingTimes>
+	| file loadedTimes |
+	file := FileSystem memory / 'scheduling.times.json'.
+	self emptyTimes saveToFile: file.
+	self classSideExampleTimeIsFoundByItsStringName saveToFile: file.
+	self assert: (file withExtension: 'bak') exists.
+
+	loadedTimes := GtRrCheckSchedulingTimes loadFromFileWithFallback: file.
+	self
+		assert: (loadedTimes
+				timeForClassName: 'GtRrCheckSchedulingTimes class'
+				selector: #uniqueInstance)
+		equals: 3 seconds.
+	self assert: file exists.
+	^ loadedTimes
 ]
 
 { #category : #examples }

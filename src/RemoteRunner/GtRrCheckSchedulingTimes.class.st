@@ -81,6 +81,31 @@ GtRrCheckSchedulingTimes class >> loadFromFile: aFileReference [
 ]
 
 { #category : #accessing }
+GtRrCheckSchedulingTimes class >> loadFromFileWithFallback: aFileReference [
+	| loadedTimes fileReference |
+	loadedTimes := self loadTimesFromFileOrNil: aFileReference.
+	loadedTimes ifNotNil: [ ^ loadedTimes ].
+
+	[ fileReference := aFileReference asFileReference.
+	fileReference isFile ifTrue: [ fileReference ensureDelete ] ]
+		on: Error
+		do: [ :error | nil ].
+
+	^ (self
+		loadTimesFromFileOrNil: (aFileReference asFileReference withExtension: 'bak'))
+		ifNil: [ self new ]
+]
+
+{ #category : #private }
+GtRrCheckSchedulingTimes class >> loadTimesFromFileOrNil: aFileReference [
+	| loadedTimes |
+	loadedTimes := [ self loadFromFile: aFileReference ]
+			on: Error
+			do: [ :error | nil ].
+	^ (loadedTimes isKindOf: self) ifTrue: [ loadedTimes ]
+]
+
+{ #category : #accessing }
 GtRrCheckSchedulingTimes class >> setUniqueInstance: anLwGtPersistentTimes [
 
 	uniqueInstance := anLwGtPersistentTimes
@@ -230,17 +255,18 @@ GtRrCheckSchedulingTimes >> save [
 { #category : #persistence }
 GtRrCheckSchedulingTimes >> saveToFile: aFileReference [
 	"Save the receiver to the specified file"
-	| fileReference bakReference |
 
+	| fileReference bakReference |
 	fileReference := aFileReference asFileReference.
 	bakReference := fileReference withExtension: 'bak'.
 	fileReference parent ensureCreateDirectory.
-	bakReference ensureDelete.
-	fileReference exists ifTrue:
-		[ fileReference copy renameTo: bakReference basename ].
+	(fileReference isFile
+		and: [ (self class loadTimesFromFileOrNil: fileReference) isNotNil ])
+		ifTrue: [ bakReference ensureDelete.
+			fileReference copy renameTo: bakReference basename ].
 
-	fileReference writeStreamDo: [ :stream |
-		stream << (LeJsonV4 uniqueInstance serialize: self) ]
+	fileReference
+		writeStreamDo: [ :stream | stream << (LeJsonV4 uniqueInstance serialize: self) ]
 ]
 
 { #category : #private }

@@ -14,6 +14,37 @@ Class {
 }
 
 { #category : #examples }
+GtRrTaskExceptionStrategyExamples >> copiedStackUnwindPreservesCheckFailure [
+	<gtExample>
+	<return: #PharoLinkTestCaseFailure>
+	| recorder task taskContext executionContext report result |
+	recorder := GtRrExamplesMessageRecorder new.
+	task := GtRrExplicitExampleTask
+			checkNames: {self class name -> #failureWithCopiedStackUnwind}.
+	task setIgnoreNoTest.
+	taskContext := GtRrTaskContext new task: task.
+	executionContext := GtRrWorkerExecutionContext new
+			taskContext: taskContext;
+			exceptionHandlingStrategy: GtRrTaskHeadlessExceptionStrategy new;
+			worker: recorder.
+	[ executionContext forkAndRun.
+	self waitForReportsTo: recorder ] ensure: [ executionContext stop ].
+	self assert: recorder messages size equals: 1.
+	report := recorder messages first.
+	self assert: report selector equals: #taskDone:with:.
+	self assert: report arguments second size equals: 1.
+	result := report arguments second first.
+	self assert: result isFailure.
+	self assert: result exceptionClass equals: TestFailure.
+	self
+		assert: result exceptionMessageText
+		equals: 'Failure from the original check'.
+	self
+		assert: (result exceptionTrace includesSubstring: 'failureWithCopiedStackUnwind').
+	^ result
+]
+
+{ #category : #examples }
 GtRrTaskExceptionStrategyExamples >> curtailedWithoutReportStillReported [
 	"A task whose process is terminated before it reports anything is still reported once, by the forked #ifCurtailed: notification."
 	<gtExample>
@@ -79,6 +110,22 @@ GtRrTaskExceptionStrategyExamples >> debuggerStrategyHandleHalt [
 		raise: Halt
 		description: 'Halt expected'.
 	self assert: worker messages isEmpty
+]
+
+{ #category : #examples }
+GtRrTaskExceptionStrategyExamples >> failureWithCopiedStackUnwind [
+	<gtExample>
+	<noTest>
+	| copiedProcess |
+	[ 1 / 0 ]
+		on: ZeroDivide
+		do: [ :exception | 
+			exception freezeUpTo: nil.
+			copiedProcess := Process
+					forContext: exception signalerContext
+					priority: Processor userInterruptPriority ].
+	[ self assert: false description: 'Failure from the original check' ]
+		ensure: [ copiedProcess terminate ]
 ]
 
 { #category : #examples }
