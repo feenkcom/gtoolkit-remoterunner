@@ -508,6 +508,11 @@ GtRrWorker >> registerWith: aPharoLinkApplication [
 	^ connectionStrategy registerWith: aPharoLinkApplication
 ]
 
+{ #category : #private }
+GtRrWorker >> resetLoggers [
+	SignalLogger resetAllInstances
+]
+
 { #category : #accessing }
 GtRrWorker >> resultQueue [
 	^ resultQueue
@@ -603,44 +608,49 @@ GtRrWorker >> startHeartbeat [
 { #category : #logging }
 GtRrWorker >> startLoggerFor: worker arguments: args [
 	| logDir logPrefix beaconFile pid pharoDebugLogFile |
-	args at: #log ifAbsent: [^self].
+	args at: #log ifAbsent: [ ^ self ].
 	logDir := (args
-				at: #logDir
-				ifPresent: [:arg | (arg at: #directory) value]
-				ifAbsent: [self defaultLogDir]) asFileReference.
+			at: #logDir
+			ifPresent: [ :arg | (arg at: #directory) value ]
+			ifAbsent: [ self defaultLogDir ]) asFileReference.
 	logPrefix := args
-				at: #logPrefix
-				ifPresent: [:arg | (arg at: #prefix) value]
-				ifAbsent: [].
-	SignalLogger resetAllInstances.
+			at: #logPrefix
+			ifPresent: [ :arg | (arg at: #prefix) value ]
+			ifAbsent: [  ].
+	self resetLoggers.
 	beaconFile := logPrefix
-				ifNil: [logDir / (worker class logFilenameFor: worker)]
-				ifNotNil: [:prefix | logDir / (prefix , '.beacon.log')].
+			ifNil: [ logDir / (worker class logFilenameFor: worker) ]
+			ifNotNil: [ :prefix | logDir / (prefix , '.beacon.log') ].
 	Stdio stdout
 		<< 'worker beacon filename set to: ';
 		<< beaconFile asString;
-		lf.
-
-	"Explicitly specifying PharoDebug.log on the command line has higher precedence"
+		lf.	"Explicitly specifying PharoDebug.log on the command line has higher precedence"
 	GtPharoDebugLogCli pharoDebugLogPresent
-		ifFalse: 
-			[pharoDebugLogFile := logPrefix
-						ifNil: 
-							[pid := GtOsSystemInfo current currentProcessId.
-							logDir / ('worker.pharoDebug.' , pid asString , '.log')]
-						ifNotNil: [:prefix | logDir / (prefix , '.PharoDebug.log')].
+		ifFalse: [ pharoDebugLogFile := logPrefix
+					ifNil: [ pid := GtOsSystemInfo current currentProcessId.
+						logDir / ('worker.pharoDebug.' , pid asString , '.log') ]
+					ifNotNil: [ :prefix | logDir / (prefix , '.PharoDebug.log') ].
 			Smalltalk logFileName: pharoDebugLogFile fullName.
 			Stdio stdout
 				<< 'PharoDebug.log filename set to: ';
 				<< pharoDebugLogFile fullName;
 				lf;
-				flush].
+				flush ].
 	beaconFile parent ensureCreateDirectory.
 	logger := StreamLoggerFlusher new
-				logger: (SessionFallbackFileLogger new
+			logger: (SessionFallbackFileLogger new
 					serializer: GtBeaconJsonSignalSerializer new;
 					filename: beaconFile).
 	logger startFor: self beaconAnnouncements.
+	worker attributes
+		at: #workerLogPaths
+		put: (GtStringContentDictionary new
+				at: #beacon put: beaconFile fullName;
+				at: #PharoDebug put: Smalltalk logFileName;
+				yourself).
+	worker attributes
+		at: #workerStdouterrLog
+		ifPresent: [ :path | (worker attributes at: #workerLogPaths) at: #stdouterr put: path ]
 ]
 
 { #category : #stepping }

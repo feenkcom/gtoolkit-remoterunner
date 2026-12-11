@@ -742,6 +742,10 @@ GtRrWorkerManager >> newWorkerLocalProcessArgumentsFor: someSettings index: aStr
 				add: '--changesFile';
 				add: changesFile ].
 	args addAll: additionalArguments.
+	args
+		add: '--attribute';
+		add: 'workerStdouterrLog';
+		add: (self logFileForIndex: aString) fullName.
 	self addStrictSymbolComparisonArgumentTo: args.
 	args
 		add: '--attribute';
