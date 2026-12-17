@@ -78,6 +78,14 @@ GtRrTrackedMutex >> assertIsOwner [
 		description: 'Active process is not the GtRrTrackedMutex owner'
 ]
 
+{ #category : #asserting }
+GtRrTrackedMutex >> assertNotNested [
+	"Assert that the caller owns the receiver and that there aren't nested critical sections.
+	Only valid for a Monitor"
+
+	lock assertNotNested
+]
+
 { #category : #'mutual exclusion' }
 GtRrTrackedMutex >> critical: aBlock [
 	"Evaluate aBlock within the wrapped lock, see Mutex>>#critical: and Monitor>>#critical:.
