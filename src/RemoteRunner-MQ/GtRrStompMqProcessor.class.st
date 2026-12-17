@@ -267,23 +267,34 @@ GtRrStompMqProcessor >> critical: aBlock [
 
 { #category : #accessing }
 GtRrStompMqProcessor >> defaultListenerExceptionMessage [
-	^ String streamContents: [ :stream |
-		stream
-			<< 'Unexpected loss of connection'; cr;
-			<< 'at: ';
-				print: DateAndTime now; cr;
-			<< 'Socket status: ';
-				<< self socketStatus asString; cr;
-			<< 'Last read time: ';
-				<< ([ mqClient lastReadTime asString ] on: Error do: [ :ex | '<unavailable>' ]); cr;
-			<< 'Last write time: ';
-				<< ([ mqClient lastWriteTime asString ] on: Error do: [ :ex | '<unavailable>' ]); cr;
-			<< 'Closing Exception: ';
-				<< closingException description; cr.
-		closingException messageText asString ifNotEmpty: [ :msgText |
+	^String streamContents: 
+			[:stream |
 			stream
-				<< 'Message Text: ';
-					<< msgText; cr ] ].
+				<< 'Unexpected loss of connection';
+				cr;
+				<< 'at: ';
+				print: DateAndTime now;
+				cr;
+				<< 'Socket status: ';
+				<< self socketStatus asString;
+				cr;
+				<< 'Last read time: ';
+				<< ([mqClient lastReadTime asString] on: Error do: [:ex | '<unavailable>']);
+				cr;
+				<< 'Last write time: ';
+				<< ([mqClient lastWriteTime asString] on: Error do: [:ex | '<unavailable>']);
+				cr;
+				<< 'Closing Exception: ';
+				<< closingException description;
+				cr.
+			closingException messageText asString ifNotEmpty: 
+					[:msgText |
+					stream
+						<< 'Message Text: ';
+						<< msgText;
+						cr].
+			closingException class = StampError
+				ifTrue: [self printErrorFrame: closingException errorFrame on: stream]]
 ]
 
 { #category : #initialization }
@@ -436,6 +447,31 @@ GtRrStompMqProcessor >> owner [
 { #category : #accessing }
 GtRrStompMqProcessor >> owner: anObject [
 	owner := anObject
+]
+
+{ #category : #private }
+GtRrStompMqProcessor >> printErrorFrame: aStampErrorFrame on: aStream [
+	"Print the headers and body of the ERROR frame sent by the MQ server.
+	They identify, e.g., the subscription that the server cancelled."
+	aStream
+		<< 'Error frame headers:';
+		cr.
+	aStampErrorFrame headers keysAndValuesDo: 
+			[:key :value |
+			aStream
+				tab;
+				<< key asString;
+				<< ': ';
+				<< value asString;
+				cr].
+	aStampErrorFrame body
+		ifNotNil: 
+			[:aBody |
+			aStream
+				<< 'Error frame body:';
+				cr;
+				<< aBody asString;
+				cr]
 ]
 
 { #category : #'start - stop' }
