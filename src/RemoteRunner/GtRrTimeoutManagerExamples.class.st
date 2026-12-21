@@ -29,6 +29,23 @@ GtRrTimeoutManagerExamples >> addedContextsPreserveRetryDelay [
 ]
 
 { #category : #examples }
+GtRrTimeoutManagerExamples >> cancelledCheckForksNoErrorProcess [
+	"A check cancelled when its promise is cancelled, e.g. by GtRrProcessRegistry on resume, isn't an error: no 'GtRrTimeoutManager check error' process is forked"
+	<gtExample>
+	| manager errorProcesses before |
+	manager := self newTimeoutManager.
+	errorProcesses :=
+			[GtRrProcessRegistry uniqueInstance processes
+				select: [:each | each name = 'GtRrTimeoutManager check error']].
+	before := errorProcesses value.
+	manager reportCheckError: AsyncFutureCancelled new.
+	self
+		assert: (errorProcesses value
+				reject: [:each | before identityIncludes: each]) isEmpty.
+	^manager
+]
+
+{ #category : #examples }
 GtRrTimeoutManagerExamples >> coalescesQueuedAndRunningChecks [
 	<gtExample>
 	| manager checks deadline |

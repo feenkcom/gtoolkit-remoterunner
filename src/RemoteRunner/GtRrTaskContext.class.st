@@ -343,18 +343,21 @@ GtRrTaskContext >> run [
 
 { #category : #accessing }
 GtRrTaskContext >> runInImage [
+	<gtRrUnregisteredProcess>
 	| running watchdog process |
 	self markTaskStarted.
 	running := true.
 	process := Processor activeProcess.
-	task taskTimeout ifNotNil:
-		[ watchdog := 
-			[ task taskTimeout wait.
-			running ifTrue: [ process signalException: GtRrTimeoutTaskError new. ]
-		] forkAt: process priority + 1 named: 'runInImage timeout' ].
+	task taskTimeout
+		ifNotNil: 
+			[watchdog := 
+					[task taskTimeout wait.
+					running ifTrue: [process signalException: GtRrTimeoutTaskError new]]
+							forkAt: process priority + 1
+							named: 'runInImage timeout'].
 	task result: task timedRun.
 	running := false.
-	self markTaskCompleted.
+	self markTaskCompleted
 ]
 
 { #category : #accessing }

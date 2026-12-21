@@ -208,6 +208,36 @@ GtRrCodeSyncExamples >> fileSerialisation [
 				[ codeSyncTask entriesFile delete ] ].
 ]
 
+{ #category : #examples }
+GtRrCodeSyncExamples >> flushProcessRegistersItself [
+	"The process that flushes a code change registers itself in GtRrProcessRegistry, so that a flush saved in the image is stopped on resume.
+	The code sync's mutex is held, so the flush waits after registering; the buffer is emptied before the mutex is released, so the flush submits nothing and no remote runner is needed"
+	<gtExample>
+	| codeSync flushProcess deadline |
+	codeSync := GtRrCodeSync new.
+	codeSync mutex critical: 
+			[
+			[codeSync onEntryAdded: (EpEntryAdded
+						for: (OmEntry content: (EpMethodAddition
+										method: self class >> #flushProcessRegistersItself))).
+			deadline := DateAndTime now + 5 seconds.
+			
+			[flushProcess := GtRrProcessRegistry uniqueInstance processes
+						detect: [:each | each suspendingList == codeSync mutex]
+						ifNone: [nil].
+			flushProcess isNil and: [DateAndTime now < deadline]]
+					whileTrue: [10 milliSeconds wait]]
+					ensure: [codeSync eventsBuffer]].
+	self assert: flushProcess notNil
+		description: 'The flush process should be registered while it waits for the mutex'.
+	deadline := DateAndTime now + 5 seconds.
+	[flushProcess isTerminated or: [DateAndTime now > deadline]]
+		whileFalse: [10 milliSeconds wait].
+	self assert: flushProcess isTerminated
+		description: 'The flush process should finish once the mutex is released'.
+	^codeSync
+]
+
 { #category : #accessing }
 GtRrCodeSyncExamples >> hasMethodIn: aRunner [
 	| job semaphore |

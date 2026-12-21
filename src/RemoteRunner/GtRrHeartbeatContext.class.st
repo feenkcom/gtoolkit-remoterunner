@@ -55,17 +55,19 @@ GtRrHeartbeatContext >> remoteRunner: anObject [
 GtRrHeartbeatContext >> scheduleTimeoutContext [
 	"Same as above, but we don't want every poll logged"
 	| promise |
-
-	promise := [ self timeoutContext ] asAsyncForkedFuture 
-		await: (AsyncFutureExecutionConfiguration new 
-			lowPriority;
-			customGroup: #RunnerTimeoutManager).
-		
-	promise 
-		then: [ ]
-		otherwise:  [ :anError |
-			anError freeze.
-			[ self error: anError printString ] fork ]
+	promise := GtRrProcessRegistry
+				registerPromise: ([self timeoutContext] asAsyncForkedFuture
+						await: ((AsyncFutureExecutionConfiguration new)
+								lowPriority;
+								customGroup: #RunnerTimeoutManager)).
+	promise then: []
+		otherwise: 
+			[:anError |
+			(AsyncFutureCancelled handles: anError)
+				ifFalse: 
+					[anError freeze.
+					GtRrProcessRegistry forkNamed: 'GtRrHeartbeatContext timeout error'
+						do: [self error: anError printString]]]
 ]
 
 { #category : #accessing }

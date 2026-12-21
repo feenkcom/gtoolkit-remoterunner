@@ -51,21 +51,24 @@ GtRrRpcRequestMessage >> printOn: aStream [
 GtRrRpcRequestMessage >> processMq: mqMessage processor: aGtRrProcessor for: anOwner [
 	"Process the supplied message for anOwner.
 	anOwner (outside of testing) will either be a GtRrWorker or GtRemoteRunner."
-
-	([ evaluationMessage
-		processMq: mqMessage
-		processor: aGtRrProcessor
-		for: anOwner ] asAsyncFuture await: self asyncWorkerConfiguration)
-		then: [ :result | 
-			aGtRrProcessor
-				sendGtMessage: (GtRrRpcResponseMessage new
-						rpcId: rpcId;
-						result: result)
-				to: responseQueue ]
-		otherwise: [ :ex | 
-			aGtRrProcessor
-				sendGtMessage: (GtRrRpcExceptionMessage fromException: ex rpcId: rpcId)
-				to: responseQueue ]
+	(GtRrProcessRegistry
+		registerPromise: (
+			[evaluationMessage
+				processMq: mqMessage
+				processor: aGtRrProcessor
+				for: anOwner]
+					asAsyncFuture await: self asyncWorkerConfiguration))
+			then: 
+				[:result |
+				aGtRrProcessor sendGtMessage: ((GtRrRpcResponseMessage new)
+							rpcId: rpcId;
+							result: result)
+					to: responseQueue]
+			otherwise: 
+				[:ex |
+				aGtRrProcessor
+					sendGtMessage: (GtRrRpcExceptionMessage fromException: ex rpcId: rpcId)
+					to: responseQueue]
 ]
 
 { #category : #accessing }

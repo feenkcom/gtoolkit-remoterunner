@@ -404,15 +404,16 @@ GtRrWorkerManager >> forkWatchdog [
 	"Fork the watchdog process of the current run.
 	It checks the workers when signaled, or every watchdog period (see #watchdogPeriod), until #watchdogContinuesFor: answers false.
 	Must be called within sharedAccess."
-
 	| run semaphore |
 	run := watchdogRun.
 	semaphore := watchdogSemaphore.
 	watchdogActive := true.
-	watchDog := [ [ self watchdogContinuesFor: run ]
-			whileTrue: [ semaphore waitTimeoutMilliseconds: self watchdogPeriod asMilliSeconds.
-				self runWatchdogPassFor: run ] ]
-			forkNamed: 'GtRrWorkerManager local watch dog'
+	watchDog := GtRrProcessRegistry
+				forkNamed: 'GtRrWorkerManager local watch dog'
+				do: 
+					[[self watchdogContinuesFor: run] whileTrue: 
+							[semaphore waitTimeoutMilliseconds: self watchdogPeriod asMilliSeconds.
+							self runWatchdogPassFor: run]]
 ]
 
 { #category : #ui }

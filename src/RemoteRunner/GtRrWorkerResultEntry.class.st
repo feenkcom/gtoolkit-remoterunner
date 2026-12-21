@@ -58,18 +58,18 @@ GtRrWorkerResultEntry >> initializeWorker: aGtRrWorker task: aTask bindings: aCo
 GtRrWorkerResultEntry >> sendThroughApplication: aPharoLinkApplication [
 	"Send the receiver's command through the supplied application, don't wait for the result"
 	| cf |
-
 	cf := aPharoLinkApplication newCommandFactory.
-	bindings do: [ :assoc |
-		cf bindingAt: assoc key put: assoc value ].
+	bindings do: [:assoc | cf bindingAt: assoc key put: assoc value].
 	promise := cf send: command.
-	checkProcess := [ self checkPromise ] forkAt: Processor userBackgroundPriority.
-	
-	GtRrWorkerResponseSentSignal new 
+	checkProcess := GtRrProcessRegistry
+				forkAt: Processor userBackgroundPriority
+				named: 'GtRrWorkerResultEntry check promise'
+				do: [self checkPromise].
+	(GtRrWorkerResponseSentSignal new)
 		taskId: task taskId;
 		result: self printString;
 		propertyAt: #result put: self;
-		emit.
+		emit
 ]
 
 { #category : #accessing }

@@ -106,19 +106,15 @@ GtRrMutexWatchdogExamples >> disabledWatchdog [
 GtRrMutexWatchdogExamples >> forkHolderOn: aMonitor until: aReleaseSemaphore [
 	"Answer a process that holds aMonitor until aReleaseSemaphore is signaled, see #holdOn:signalling:until:.
 	It runs at a higher priority than the caller, so it releases aMonitor as soon as aReleaseSemaphore is signaled"
-
 	| acquired holder |
 	acquired := Semaphore new.
-	holder := [ self
-			holdOn: aMonitor
-			signalling: acquired
-			until: aReleaseSemaphore ]
-			forkAt: Processor activeProcess priority + 1
-			named: 'GtRrMutexWatchdogExamples holder'.
-	self
-		deny: (acquired waitTimeoutMilliseconds: 1000)
+	holder := GtRrProcessRegistry
+				forkAt: Processor activeProcess priority + 1
+				named: 'GtRrMutexWatchdogExamples holder'
+				do: [self holdOn: aMonitor signalling: acquired until: aReleaseSemaphore].
+	self deny: (acquired waitTimeoutMilliseconds: 1000)
 		description: 'The holder did not acquire the monitor'.
-	^ holder
+	^holder
 ]
 
 { #category : #private }

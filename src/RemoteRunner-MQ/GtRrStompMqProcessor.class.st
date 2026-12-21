@@ -488,17 +488,18 @@ GtRrStompMqProcessor >> privateStop [
 
 { #category : #'as yet unclassified' }
 GtRrStompMqProcessor >> processCommandMqMessage: mqMessage gtMessage: gtMessage owner: anOwner [
-
-	GtRrStompMqTaskCallbackStartingSignal new
+	(GtRrStompMqTaskCallbackStartingSignal new)
 		gtMessagePrintString: gtMessage printString;
 		emit.
 	"Save the process that runs the callback for debugging"
-	callbackProcess := [ [ gtMessage processMq: mqMessage processor: self for: anOwner ]
-		ensure: [ self write: mqMessage ackFrame ] ]
-			forkNamed: 'GtRrMq Command Message Process'.
-	GtRrStompMqTaskCallbackCompletedSignal new
+	callbackProcess := GtRrProcessRegistry
+				forkNamed: 'GtRrMq Command Message Process'
+				do: 
+					[[gtMessage processMq: mqMessage processor: self for: anOwner]
+						ensure: [self write: mqMessage ackFrame]].
+	(GtRrStompMqTaskCallbackCompletedSignal new)
 		gtMessagePrintString: gtMessage printString;
-		emit.
+		emit
 ]
 
 { #category : #private }
@@ -695,41 +696,44 @@ GtRrStompMqProcessor >> start [
 
 { #category : #'start - stop' }
 GtRrStompMqProcessor >> startMqHeartbeat [
-
 	self assert: mqHeartbeatProcess isNil.
-	mqHeartbeatProcess := [ [ mqClient isConnected ] whileTrue: [
-		mqClient timeout seconds wait.
-		mqClient isConnected ifTrue:
-			[ socketAccess critical: 
-				[ [ mqClient writeHeartbeatIfNeeded ]
-					on: Error
-					do: [ :ex |
-						self isRunning ifTrue: [ ex pass ] ] ] ] ] ] 
-		forkAt: Processor lowIOPriority
-			named: self class name asString, ' MQ heartbeat'.
+	mqHeartbeatProcess := GtRrProcessRegistry
+				forkAt: Processor lowIOPriority
+				named: self class name asString , ' MQ heartbeat'
+				do: 
+					[[mqClient isConnected] whileTrue: 
+							[mqClient timeout seconds wait.
+							mqClient isConnected
+								ifTrue: 
+									[socketAccess critical: 
+											[[mqClient writeHeartbeatIfNeeded] on: Error
+												do: [:ex | self isRunning ifTrue: [ex pass]]]]]]
 ]
 
 { #category : #'start - stop' }
 GtRrStompMqProcessor >> startMqListener [
-
-	mqListener := 
-		[ "Process messages until ConnectionClosed is signalled"
-		[ mqClient runWith: self mqProcessor ]
-			on: ZnIncomplete, SocketError, StampError
-			do: [ :ex | 
-				listenerStopping := true.
-				closingException := ex freeze.
-				"Log the exception and ask the owner to take over.
+	mqListener := GtRrProcessRegistry forkNamed: 'GtRrMq message listener'
+				do: 
+					["Process messages until ConnectionClosed is signalled"
+					[mqClient runWith: self mqProcessor]
+						on: ZnIncomplete , SocketError , StampError
+						do: 
+							[:ex |
+							listenerStopping := true.
+							closingException := ex freeze.
+							"Log the exception and ask the owner to take over.
 				The receiver should either be shut down or reconnected.
 				Either way, this process should terminate once the processing is complete, and not continue to be used."
-				self logClosingException: closingException.
-				mqClient ifNotNil: [ :aMqClient |
-					aMqClient imageSessionChanged ifFalse:
-						[ owner ifNotNil: [ :anOwner |
-							anOwner handleMqListenerException: closingException source: self ] ] ] ].
-		"The STAMP client has closed the socket by the time we get here"
-		self privateStop.
-		 ] forkNamed: 'GtRrMq message listener'.
+							self logClosingException: closingException.
+							mqClient
+								ifNotNil: 
+									[:aMqClient |
+									aMqClient imageSessionChanged
+										ifFalse: 
+											[owner
+												ifNotNil: [:anOwner | anOwner handleMqListenerException: closingException source: self]]]].
+					"The STAMP client has closed the socket by the time we get here"
+					self privateStop]
 ]
 
 { #category : #accessing }
@@ -816,13 +820,14 @@ GtRrStompMqProcessor >> waitForStop [
 
 { #category : #'primitive operations' }
 GtRrStompMqProcessor >> write: aStampFrame [
-
-	socketAccess critical:
-		[ [ mqClient write: aStampFrame ]
-			on: Error
-			do: [ :ex |
-				mqClient imageSessionChanged ifTrue:
-					[ [ self stopRequested ] forkNamed: 'GtRrStompMqProcessor write: error stop request' ]
-				ifFalse:
-					[ ex pass ] ] ]
+	socketAccess critical: 
+			[[mqClient write: aStampFrame] on: Error
+				do: 
+					[:ex |
+					mqClient imageSessionChanged
+						ifTrue: 
+							[GtRrProcessRegistry
+								forkNamed: 'GtRrStompMqProcessor write: error stop request'
+								do: [self stopRequested]]
+						ifFalse: [ex pass]]]
 ]

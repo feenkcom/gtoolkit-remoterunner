@@ -57,14 +57,16 @@ GtRrWorkerExecutionContext >> exceptionHandlingStrategy: anObject [
 { #category : #accessing }
 GtRrWorkerExecutionContext >> forkAndRun [
 	"Run the task and timeout monitor in separate processes.  Some UI processes are executed at userBackgroundPriority, so run just under that to avoid slowing down the UI when run in-image.  Dedicated workers shouldn't have higher priority processes anyway."
-
-	executionProcess := [ self runTask]
-		forkAt: Processor userBackgroundPriority  - 2
-			named: taskContext taskId, ' execution'.
-	timeout ifNotNil:
-		[ timeoutProcess := [ self timeoutTask ] 
-			forkAt: Processor lowIOPriority 
-				named: taskContext taskId, ' timeout' ].
+	executionProcess := GtRrProcessRegistry
+				forkAt: Processor userBackgroundPriority - 2
+				named: taskContext taskId , ' execution'
+				do: [self runTask].
+	timeout
+		ifNotNil: 
+			[timeoutProcess := GtRrProcessRegistry
+						forkAt: Processor lowIOPriority
+						named: taskContext taskId , ' timeout'
+						do: [self timeoutTask]]
 ]
 
 { #category : #accessing }
