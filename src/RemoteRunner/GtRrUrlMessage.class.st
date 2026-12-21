@@ -56,18 +56,25 @@ GtRrUrlMessage >> asyncWorkerConfiguration [
 GtRrUrlMessage >> processMq: mqMessage processor: aGtRrProcessor for: anOwner [
 	"Process the supplied message for anObject.
 	anObject (outside of testing) will either be a GtRrWorker or GtRemoteRunner."
-
-	([ self retrieveMessage 
-		processMq: mqMessage 
-		processor: aGtRrProcessor 
-		for: anOwner ] asAsyncFuture
-			await: self asyncWorkerConfiguration)
-				then: [ :v | ]
-				otherwise: [ :ex |
-					ex freeze.
-					[ | theError |
-					theError := ex.
-					self error: 'Unexpected error while processing Url Message: ', theError messageText printString ] fork ].
+	(GtRrProcessRegistry
+		registerPromise: (
+			[self retrieveMessage
+				processMq: mqMessage
+				processor: aGtRrProcessor
+				for: anOwner]
+					asAsyncFuture await: self asyncWorkerConfiguration))
+			then: [:v | ]
+			otherwise: 
+				[:ex |
+				(AsyncFutureCancelled handles: ex)
+					ifFalse: 
+						[ex freeze.
+						GtRrProcessRegistry forkNamed: 'GtRrUrlMessage processing error'
+							do: 
+								[| theError |
+								theError := ex.
+								self error: 'Unexpected error while processing Url Message: '
+											, theError messageText printString]]]
 ]
 
 { #category : #private }

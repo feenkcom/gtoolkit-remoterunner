@@ -535,19 +535,19 @@ GtRrMutexWatchdog >> start [
 	"Arm the monitor, see #armMonitor, and fork the receiver's process, which checks the monitor every pollInterval, see #runOn:.
 	Does nothing if it is already running, if the receiver is disabled, or if the monitor can't be watched, e.g. it is a plain Monitor, see #canWatch. A process left from before an image restart is stopped first.
 	The process is a plain forked one, not a future: the futures thread pool may be what is starved when the monitor is held too long"
-
 	| semaphore |
-	self isRunning ifTrue: [ ^ self ].
+	self isRunning ifTrue: [^self].
 	self stop.
-	(self isEnabled and: [ self canWatch ]) ifFalse: [ ^ self ].
+	(self isEnabled and: [self canWatch]) ifFalse: [^self].
 	self resetReport.
 	self armMonitor.
 	semaphore := Semaphore new.
 	wakeSemaphore := semaphore.
 	session := Smalltalk session.
-	process := [ self runOn: semaphore ]
-			forkAt: priority
-			named: 'GtRrMutexWatchdog: ' , name asString
+	process := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrMutexWatchdog: ' , name asString
+				do: [self runOn: semaphore]
 ]
 
 { #category : #actions }

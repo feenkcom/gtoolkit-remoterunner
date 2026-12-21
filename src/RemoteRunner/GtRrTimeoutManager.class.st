@@ -40,15 +40,15 @@ GtRrTimeoutManager >> addContext: aGtRrContext [
 { #category : #private }
 GtRrTimeoutManager >> checkTimeouts [
 	"Check the queue and timeout contexts as required."
-
-	remoteRunner isRunning ifFalse: [ ^ self ].
-	self contextsForProcessing
-		do: [ :context | 
-			[ context scheduleTimeoutContext ]
-				on: Error
-				do: [ :anError | 
+	remoteRunner isRunning ifFalse: [^self].
+	self contextsForProcessing do: 
+			[:context |
+			[context scheduleTimeoutContext] on: Error
+				do: 
+					[:anError |
 					anError freeze.
-					[ self error: anError printString ] fork ] ]
+					GtRrProcessRegistry forkNamed: 'GtRrTimeoutManager timeout context error'
+						do: [self error: anError printString]]]
 ]
 
 { #category : #'private - accessing' }
@@ -142,8 +142,10 @@ GtRrTimeoutManager >> removeScheduledTask [
 
 { #category : #private }
 GtRrTimeoutManager >> reportCheckError: anError [
+	(AsyncFutureCancelled handles: anError) ifTrue: [^self].
 	anError freeze.
-	[ self error: anError printString ] fork
+	GtRrProcessRegistry forkNamed: 'GtRrTimeoutManager check error'
+		do: [self error: anError printString]
 ]
 
 { #category : #private }
@@ -197,11 +199,12 @@ GtRrTimeoutManager >> stop [
 { #category : #private }
 GtRrTimeoutManager >> submitCheck: aBlock onError: anErrorBlock [
 	| promise |
-	promise := aBlock asAsyncForkedFuture
-			await: (AsyncFutureExecutionConfiguration new
-					lowPriority;
-					customGroup: #RunnerTimeoutManager).
-	promise then: [  ] otherwise: anErrorBlock
+	promise := GtRrProcessRegistry
+				registerPromise: (aBlock asAsyncForkedFuture
+						await: ((AsyncFutureExecutionConfiguration new)
+								lowPriority;
+								customGroup: #RunnerTimeoutManager)).
+	promise then: [] otherwise: anErrorBlock
 ]
 
 { #category : #private }
@@ -219,19 +222,19 @@ GtRrTimeoutManager >> updateScheduledTask [
 { #category : #private }
 GtRrTimeoutManager >> updateScheduledTaskNoEarlierThan: aRetryTime [
 	"Must be called within shared access. Preserve the retry floor when contexts are added."
-
-	| timeout task |
-	(stopped == true
-		or: [ self hasPendingCheck
-				or: [ remoteRunner isRunning not or: [ contexts isEmpty ] ] ])
-		ifTrue: [ ^ self ].
+	| timeout task session |
+	(stopped == true or: 
+			[self hasPendingCheck
+				or: [remoteRunner isRunning not or: [contexts isEmpty]]])
+		ifTrue: [^self].
 	timeout := contexts first contextTimeoutTime.
-	aRetryTime ifNotNil: [ timeout := timeout max: aRetryTime ].
-	timeout = nextTimeout ifTrue: [ ^ self ].
+	aRetryTime ifNotNil: [timeout := timeout max: aRetryTime].
+	timeout = nextTimeout ifTrue: [^self].
 	self removeScheduledTask.
-	task := TaskAtQueueTask
-			valuable: [ self scheduleCheckTimeoutsFor: task ]
-			at: timeout.
+	session := Smalltalk session.
+	task := TaskAtQueueTask valuable: 
+					[session == Smalltalk session ifTrue: [self scheduleCheckTimeoutsFor: task]]
+				at: timeout.
 	self timerQueue schedule: task.
 	scheduleTask := task.
 	nextTimeout := timeout

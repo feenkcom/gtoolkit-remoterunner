@@ -145,22 +145,19 @@ GtRrAnnouncementQueueLocalListener >> processLabel: aLabel [
 { #category : #accessing }
 GtRrAnnouncementQueueLocalListener >> startPoll [
 	"Start polling annoucements from the current announcement queue"
-	
-	self assert: [ proxy  notNil ].
-	self assert: [ self isPolling not ].
-	
+	self assert: [proxy notNil].
+	self assert: [self isPolling not].
 	isPolling := true.
 	requestTermination := false.
-	
-	poolingProcess := [
-		[ self doPoll ]
-			on: LanguageLinkServerNotRunningError
-			do: [ :ex |
-				isPolling := false.
-				requestTermination := true ].
-	]
-		forkAt: Processor userBackgroundPriority
-		named: (processLabel ifNil: [ 'Poll for Announcements' ])
+	poolingProcess := GtRrProcessRegistry
+				forkAt: Processor userBackgroundPriority
+				named: (processLabel ifNil: ['Poll for Announcements'])
+				do: 
+					[[self doPoll] on: LanguageLinkServerNotRunningError
+						do: 
+							[:ex |
+							isPolling := false.
+							requestTermination := true]]
 ]
 
 { #category : #accessing }

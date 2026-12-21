@@ -136,10 +136,11 @@ GtRrStompLoadTester >> receiveMessages [
 
 { #category : #'as yet unclassified' }
 GtRrStompLoadTester >> run [
-
-	runProcess := [ [ self privateRun ] ensure: 
-		[ flushBufferDelay wait.
-		mqProcessor stop. ] ] fork.
+	runProcess := GtRrProcessRegistry forkNamed: 'GtRrStompLoadTester run'
+				do: 
+					[[self privateRun] ensure: 
+							[flushBufferDelay wait.
+							mqProcessor stop]]
 ]
 
 { #category : #'as yet unclassified' }

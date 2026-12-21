@@ -34,18 +34,27 @@ GtRrTaskExceptionStrategy >> runTask: taskContext inContext: aGtRrWorkerExecutio
 	"Run the task without any general error handling. Subclasses define how to handle exceptions.
 	A debugger can unwind a copy of the task stack in another process. Only report curtailment from the original process.
 	Fork the notification to work around a bug in unwinding ensure: and ifCurtailed: blocks.
-	The execution context ignores the notification if the task has already been reported."
-
-	| result taskProcess |
+	The execution context ignores the notification if the task has already been reported.
+	A task saved in the image and terminated at resume, see GtRrProcessRegistry, isn't reported: its connection belongs to the previous session"
+	| result taskProcess session |
 	taskProcess := Processor activeProcess.
-	[ [ result := [ taskContext task timedRun ]
-			on: GtRrTimeoutTaskError
-			do: [ :ex | self notifyTaskTimedOut: taskContext inContext: aGtRrWorkerExecutionContext ].
-	aGtRrWorkerExecutionContext reportTaskDone: result ]
-		on: GtRrWorkerTerminationNotification
-		do: [ :ex |  ] ]
-		ifCurtailed: [ Processor activeProcess == taskProcess
-				ifTrue: [ [ self
-						notifyTaskDidntComplete: taskContext
-						inContext: aGtRrWorkerExecutionContext ] fork ] ]
+	session := Smalltalk session.
+	
+	[
+	[result := [taskContext task timedRun] on: GtRrTimeoutTaskError
+				do: 
+					[:ex |
+					self notifyTaskTimedOut: taskContext inContext: aGtRrWorkerExecutionContext].
+	aGtRrWorkerExecutionContext reportTaskDone: result]
+			on: GtRrWorkerTerminationNotification
+			do: [:ex | ]]
+			ifCurtailed: 
+				[(Processor activeProcess == taskProcess
+					and: [session == Smalltalk session])
+						ifTrue: 
+							[GtRrProcessRegistry
+								forkNamed: 'GtRrTaskExceptionStrategy task did not complete'
+								do: 
+									[self notifyTaskDidntComplete: taskContext
+										inContext: aGtRrWorkerExecutionContext]]]
 ]

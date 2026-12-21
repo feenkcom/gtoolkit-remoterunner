@@ -94,23 +94,29 @@ GtRrCodeSync >> mutex [
 
 { #category : #accessing }
 GtRrCodeSync >> onEntryAdded: anEntryAddedEvent [
-
-	anEntryAddedEvent entry content isCodeChange ifFalse: 
-		[ "only capture code changes" 
-		^ self ].
+	anEntryAddedEvent entry content isCodeChange
+		ifFalse: 
+			["only capture code changes"
+			^self].
 	self addEntry: anEntryAddedEvent entry.
-	flusher schedule: [ self flush ]
+	"The flusher's process registers itself when it starts: one forked but not yet started when the image is saved isn't registered"
+	flusher schedule: 
+			[GtRrProcessRegistry registerProcess: Processor activeProcess.
+			self flush]
 ]
 
 { #category : #accessing }
 GtRrCodeSync >> onExpressionEvaluated: anExpressionEvaluated [
 	(CurrentExecutionEnvironment value isTest
-		and: [ CurrentExecutionEnvironment value testCase shouldLogWithEpicea not ])
-		ifTrue: [ ^ self ].
+		and: [CurrentExecutionEnvironment value testCase shouldLogWithEpicea not])
+			ifTrue: [^self].
 	events
-		nextPut: (self
-				createOmbuEntryForEvent: (EpExpressionEvaluation expression: anExpressionEvaluated expressionEvaluated)).
-	flusher schedule: [ self flush ]
+		nextPut: (self createOmbuEntryForEvent: (EpExpressionEvaluation
+						expression: anExpressionEvaluated expressionEvaluated)).
+	"The flusher's process registers itself when it starts: one forked but not yet started when the image is saved isn't registered"
+	flusher schedule: 
+			[GtRrProcessRegistry registerProcess: Processor activeProcess.
+			self flush]
 ]
 
 { #category : #private }
@@ -118,10 +124,11 @@ GtRrCodeSync >> onJobCompleted: anAnnouncement [
 	"Notify the user if a worker failed a code sync task (and is thus out of sync).
 	This method shouldn't raise any exceptions in the calling process as they will attempt to be passed back to the worker."
 	| job |
-
 	job := anAnnouncement job.
-	job hasErrors ifTrue: 
-		[ [ GtRrCodeSyncFailed signalJob: job codeSync: self ] fork ].
+	job hasErrors
+		ifTrue: 
+			[GtRrProcessRegistry forkNamed: 'GtRrCodeSync failed notification'
+				do: [GtRrCodeSyncFailed signalJob: job codeSync: self]]
 ]
 
 { #category : #accessing }

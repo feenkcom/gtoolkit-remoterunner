@@ -151,13 +151,15 @@ GtRrCodeSyncPerfTest >> literalSize: anObject [
 
 { #category : #'as yet unclassified' }
 GtRrCodeSyncPerfTest >> messageTally [
-
 	messageTally := MessageTally new.
 	messageTally reportOtherProcesses: true.
-	[ messageTally 
-				spyAllEvery: MessageTally defaultPollPeriod 
-				on: [ [ endTime isNil ] whileTrue: [ 1 second wait ] ] ] forkAt: 41.
-	^ messageTally.
+	GtRrProcessRegistry
+		forkAt: 41
+		named: 'GtRrCodeSyncPerfTest message tally'
+		do: 
+			[messageTally spyAllEvery: MessageTally defaultPollPeriod
+				on: [[endTime isNil] whileTrue: [1 second wait]]].
+	^messageTally
 ]
 
 { #category : #accessing }
@@ -205,22 +207,22 @@ GtRrCodeSyncPerfTest >> remoteRunner [
 
 { #category : #actions }
 GtRrCodeSyncPerfTest >> run [
-
-	runProcess := [
-		"Add the events to the factory"
-		self addDisableReplayEntries.
-		self addMethodEntry.
-		memoryLogger := MemoryLogger new.
-		memoryLogger startFor: GtJustContextStackSignal, StringSignal.
-		vmStatsReport := GtVmAllParametersDiffReport new.
-		vmStatsReport recordSourceReport.
-		"Notify the code sync that there are changes to be propagated"
-		startTime := DateAndTime now.
-		self messageTally.
-		self eventFactory entries do:
-			[ :omEntry |
-				self codeSync onEntryAdded: (EpEntryAdded for: omEntry) ].
-	] forkAt: Processor userBackgroundPriority - 5.
+	runProcess := GtRrProcessRegistry
+				forkAt: Processor userBackgroundPriority - 5
+				named: 'GtRrCodeSyncPerfTest run'
+				do: 
+					["Add the events to the factory"
+					self addDisableReplayEntries.
+					self addMethodEntry.
+					memoryLogger := MemoryLogger new.
+					memoryLogger startFor: GtJustContextStackSignal , StringSignal.
+					vmStatsReport := GtVmAllParametersDiffReport new.
+					vmStatsReport recordSourceReport.
+					"Notify the code sync that there are changes to be propagated"
+					startTime := DateAndTime now.
+					self messageTally.
+					self eventFactory entries
+						do: [:omEntry | self codeSync onEntryAdded: (EpEntryAdded for: omEntry)]]
 ]
 
 { #category : #actions }

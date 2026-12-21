@@ -231,11 +231,14 @@ GtRemoteRunner class >> setUniqueInstance: aGtRemoteRunner [
 
 { #category : #'headless remote runner' }
 GtRemoteRunner class >> startUp: resuming [
-
-	resuming ifTrue: 
-		[ [ self cleanUp ] 
-			forkAt: Processor userInterruptPriority
-			named: 'GtRr startup stop' ]
+	"When the image resumes, run phase 2 of stopping the work saved in the image synchronously, after Delay, see GtRrProcessRegistry class>>#terminateSuspended: it is bounded by GtRrProcessRegistry>>#terminationBudget. Then clean up in a registered process, also if phase 2 fails. Phase 2 has terminated any suspended process inside the registry, so registering can't wait for one"
+	resuming
+		ifTrue: 
+			[[GtRrProcessRegistry terminateSuspended] ensure: 
+					[GtRrProcessRegistry
+						forkAt: Processor userInterruptPriority
+						named: 'GtRr startup stop'
+						do: [self cleanUp]]]
 ]
 
 { #category : #accessing }

@@ -55,15 +55,17 @@ GtRrExternalMemoryAndFinalizationStatsEntry >> count: anObject [
 { #category : #operations }
 GtRrExternalMemoryAndFinalizationStatsEntry >> endCycle [
 	| cycleTime |
-	
-	start ifNil:
-		[ [ self error: 'Inconsistent end finalization state' ] fork.
-		^ self ].
+	start
+		ifNil: 
+			[GtRrProcessRegistry
+				forkNamed: 'GtRrExternalMemoryAndFinalizationStatsEntry state error'
+				do: [self error: 'Inconsistent end finalization state'].
+			^self].
 	count := count + 1.
 	cycleTime := Time microsecondClockValue - start.
-	cycleTime > slowest ifTrue: [ slowest := cycleTime ].
+	cycleTime > slowest ifTrue: [slowest := cycleTime].
 	time := time + cycleTime.
-	start := nil.
+	start := nil
 ]
 
 { #category : #initialization }
@@ -145,11 +147,13 @@ GtRrExternalMemoryAndFinalizationStatsEntry >> start: anObject [
 
 { #category : #operations }
 GtRrExternalMemoryAndFinalizationStatsEntry >> startCycle [
-
-	start ifNotNil:
-		[ [ self error: 'Inconsistent finalization state' ] fork.
-		^ self ].
-	start := Time microsecondClockValue.
+	start
+		ifNotNil: 
+			[GtRrProcessRegistry
+				forkNamed: 'GtRrExternalMemoryAndFinalizationStatsEntry state error'
+				do: [self error: 'Inconsistent finalization state'].
+			^self].
+	start := Time microsecondClockValue
 ]
 
 { #category : #accessing }

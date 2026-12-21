@@ -64,22 +64,26 @@ GtRrContext >> remoteRunner [
 { #category : #private }
 GtRrContext >> scheduleTimeoutContext [
 	| promise |
-
-	self remoteRunner announceAndLog: (GtRrTimeoutScheduledAnnouncement  new
-		context: self).
-	promise := [ 
-		self remoteRunner announceAndLog: (GtRrTimeoutStartedAnnouncement context: self).
-		self timeoutContext.
-		self remoteRunner announceAndLog: (GtRrTimeoutCompletedAnnouncement context: self) ] asAsyncForkedFuture 
-		await: (AsyncFutureExecutionConfiguration new 
-			lowPriority;
-			customGroup: #RunnerTimeoutManager).
-			
-	promise 
-		then: [ ]
-		otherwise:  [ :anError |
-			anError freeze.
-			[ self error: anError printString ] fork ]
+	self remoteRunner
+		announceAndLog: (GtRrTimeoutScheduledAnnouncement new context: self).
+	promise := GtRrProcessRegistry
+				registerPromise: (
+					[self remoteRunner
+						announceAndLog: (GtRrTimeoutStartedAnnouncement context: self).
+					self timeoutContext.
+					self remoteRunner
+						announceAndLog: (GtRrTimeoutCompletedAnnouncement context: self)]
+							asAsyncForkedFuture await: ((AsyncFutureExecutionConfiguration new)
+									lowPriority;
+									customGroup: #RunnerTimeoutManager)).
+	promise then: []
+		otherwise: 
+			[:anError |
+			(AsyncFutureCancelled handles: anError)
+				ifFalse: 
+					[anError freeze.
+					GtRrProcessRegistry forkNamed: 'GtRrContext timeout error'
+						do: [self error: anError printString]]]
 ]
 
 { #category : #'ston persistence' }

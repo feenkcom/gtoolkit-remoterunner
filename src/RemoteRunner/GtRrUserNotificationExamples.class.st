@@ -52,10 +52,16 @@ GtRrUserNotificationExamples >> notifyOnChangesSyncSuccess [
 
 { #category : #private }
 GtRrUserNotificationExamples >> stopLogging [
-
-	runner ifNil: [ ^ self ].
-	runner logNotifier ifNotNil:
-		[ :notifierListener | notifierListener notification ifNotNil:
-			[ :notification | [ notification requestRemoval ] forkAt: 15 ] ].
-	runner stopLogging.
+	runner ifNil: [^self].
+	runner logNotifier
+		ifNotNil: 
+			[:notifierListener |
+			notifierListener notification
+				ifNotNil: 
+					[:notification |
+					GtRrProcessRegistry
+						forkAt: 15
+						named: 'GtRrUserNotificationExamples notification removal'
+						do: [notification requestRemoval]]].
+	runner stopLogging
 ]

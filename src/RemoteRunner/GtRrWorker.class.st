@@ -458,17 +458,17 @@ GtRrWorker >> logAndQuit: reasonString [
 
 { #category : #accessing }
 GtRrWorker >> newTaskProcess [
-	^
-	[[stopFlag] whileFalse: 
-			[[[self stepService] repeat] on: Error
-				do: 
-					[:ex |
-					(GtRrWorkerTaskProcessErrorAnnouncement new)
-						taskContext: self currentTaskContext;
-						exception: ex;
-						emit.
-					self onStepServiceError: ex]]]
-			forkNamed: 'Worker Process: ' , uid
+	^GtRrProcessRegistry forkNamed: 'Worker Process: ' , uid
+		do: 
+			[[stopFlag] whileFalse: 
+					[[[self stepService] repeat] on: Error
+						do: 
+							[:ex |
+							(GtRrWorkerTaskProcessErrorAnnouncement new)
+								taskContext: self currentTaskContext;
+								exception: ex;
+								emit.
+							self onStepServiceError: ex]]]
 ]
 
 { #category : #private }
@@ -592,17 +592,19 @@ GtRrWorker >> start [
 { #category : #starting }
 GtRrWorker >> startHeartbeat [
 	| expiry waitDuration zero |
-
 	lastHeartbeat := DateAndTime now.
 	expiry := lastHeartbeat + heartbeatDelay.
 	zero := Duration zero.
-	heartbeatProcess := [ [ stopFlag ] whileFalse: [
-		waitDuration := expiry - DateAndTime now.
-		waitDuration > zero ifTrue: [ waitDuration wait ].
-		(DateAndTime now - lastHeartbeat) >= heartbeatDelay ifTrue:
-			[ self sendHeartbeat ].
-		expiry := lastHeartbeat + heartbeatDelay. ].
-				] forkAt: Processor lowIOPriority named: 'Worker Heartbeat'.
+	heartbeatProcess := GtRrProcessRegistry
+				forkAt: Processor lowIOPriority
+				named: 'Worker Heartbeat'
+				do: 
+					[[stopFlag] whileFalse: 
+							[waitDuration := expiry - DateAndTime now.
+							waitDuration > zero ifTrue: [waitDuration wait].
+							DateAndTime now - lastHeartbeat >= heartbeatDelay
+								ifTrue: [self sendHeartbeat].
+							expiry := lastHeartbeat + heartbeatDelay]]
 ]
 
 { #category : #logging }

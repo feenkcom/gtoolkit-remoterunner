@@ -69,18 +69,18 @@ GtRrTrackedMutexExamples >> holderTerminatedWhileHolding [
 { #category : #private }
 GtRrTrackedMutexExamples >> holderTerminatedWhileHoldingOn: tracked [
 	"Terminating the holder within the critical section of the unheld tracked mutex releases it and records a long release (every release is long here): it isn't held, the termination doesn't change the count, and another process can acquire it, incrementing the count"
-
 	| acquired priority holder acquirer held after next |
 	tracked longHoldMilliseconds: 0.
 	acquired := Semaphore new.
 	priority := Processor activeProcess priority + 1.
-	[ holder := [ tracked
-			critical: [ acquired signal.
-				Semaphore new wait ] ]
-			forkAt: priority
-			named: 'GtRrTrackedMutexExamples holder'.
-	self
-		deny: (acquired waitTimeoutMilliseconds: 1000)
+	
+	[holder := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples holder'
+				do: [tracked critical: 
+							[acquired signal.
+							Semaphore new wait]].
+	self deny: (acquired waitTimeoutMilliseconds: 1000)
 		description: 'The holder did not acquire the tracked mutex'.
 	held := tracked snapshot.
 	self assert: held isHeld.
@@ -96,21 +96,22 @@ GtRrTrackedMutexExamples >> holderTerminatedWhileHoldingOn: tracked [
 	self assert: (after isLongReleaseOf: held).
 	self assert: (after heldMillisecondsOfLongReleased: held) >= 0.
 	self assert: tracked isNotEmpty not.	"Another process can acquire the tracked mutex, it runs to completion as soon as it is forked"
-	acquirer := [ tracked critical: [ next := tracked snapshot ] ]
-			forkAt: priority
-			named: 'GtRrTrackedMutexExamples acquirer'.
-	self
-		assert: next notNil
+	acquirer := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples acquirer'
+				do: [tracked critical: [next := tracked snapshot]].
+	self assert: next notNil
 		description: 'The tracked mutex could not be acquired after the holder was terminated'.
 	self assert: next isHeld.
 	self assert: next ownerProcess identicalTo: acquirer.
 	self assert: next acquisitionCount equals: 2.
 	self assert: tracked isHeld not.
 	self assert: tracked acquisitionCount equals: 2.
-	self assert: (tracked snapshot isLongReleaseOf: held) not ]
-		ensure: [ holder ifNotNil: [ holder terminate ].
-			acquirer ifNotNil: [ acquirer terminate ] ].
-	^ after
+	self assert: (tracked snapshot isLongReleaseOf: held) not]
+			ensure: 
+				[holder ifNotNil: [holder terminate].
+				acquirer ifNotNil: [acquirer terminate]].
+	^after
 ]
 
 { #category : #'examples - mutex' }
@@ -282,17 +283,18 @@ GtRrTrackedMutexExamples >> releaseOnBookkeepingError [
 GtRrTrackedMutexExamples >> releaseOnBookkeepingErrorOn: tracked [
 	"An error while recording the long release of the unheld tracked mutex is raised to the caller, still within the lock, and once handled, the owner and acquiredAt are cleared and the lock is released: the owner's next entry is an outermost one, which really acquires the lock, so another process waits for it.
 	The recording is made to raise by replacing acquiredAt, from within the critical section, with an object that isn't a clock value. The error is handled here, so no debugger opens"
-
 	| error duringHandler afterError priority contender entered later |
 	tracked longHoldMilliseconds: 0.
 	entered := false.
 	priority := Processor activeProcess priority + 1.
-	[ [ tracked critical: [ tracked instVarNamed: #acquiredAt put: Object new ] ]
+	
+	[[tracked critical: [tracked instVarNamed: #acquiredAt put: Object new]]
 		on: Error
-		do: [ :ex | 
+		do: 
+			[:ex |
 			error := ex.
 			duringHandler := tracked ownerProcess.
-			ex return: nil ].
+			ex return: nil].
 	self assert: error notNil.
 	self assert: duringHandler identicalTo: Processor activeProcess.
 	afterError := tracked snapshot.
@@ -303,21 +305,22 @@ GtRrTrackedMutexExamples >> releaseOnBookkeepingErrorOn: tracked [
 	self assert: tracked isOwnerProcess not.
 	self assert: tracked isNotEmpty not.
 	self assert: afterError lastLongReleasedCount equals: 0.	"The next entry by the same process acquires the lock: a contender forked at a higher priority waits for it"
-	tracked
-		critical: [ later := tracked snapshot.
-			contender := [ tracked critical: [ entered := true ] ]
-					forkAt: priority
-					named: 'GtRrTrackedMutexExamples contender'.
+	tracked critical: 
+			[later := tracked snapshot.
+			contender := GtRrProcessRegistry
+						forkAt: priority
+						named: 'GtRrTrackedMutexExamples contender'
+						do: [tracked critical: [entered := true]].
 			self assert: entered not.
-			self assert: tracked waitingCount equals: 1 ].
+			self assert: tracked waitingCount equals: 1].
 	self assert: later acquisitionCount equals: 2.
 	self assert: later ownerProcess identicalTo: Processor activeProcess.
 	self assert: entered.
 	self assert: tracked acquisitionCount equals: 3.
 	self assert: tracked isHeld not.
-	self assert: tracked isNotEmpty not ]
-		ensure: [ contender ifNotNil: [ contender terminate ] ].
-	^ tracked
+	self assert: tracked isNotEmpty not]
+			ensure: [contender ifNotNil: [contender terminate]].
+	^tracked
 ]
 
 { #category : #'examples - mutex' }
@@ -439,17 +442,19 @@ GtRrTrackedMutexExamples >> snapshotFromAnotherProcess [
 { #category : #private }
 GtRrTrackedMutexExamples >> snapshotFromAnotherProcessOn: tracked [
 	"A snapshot of the unheld tracked mutex taken by another process shows the holder, its acquisition and how many processes are waiting; it stays the same acquisition until the holder releases the tracked mutex"
-
 	| acquired release holder waiters entered held later priority |
 	acquired := Semaphore new.
 	release := Semaphore new.
 	entered := 0.
 	priority := Processor activeProcess priority + 1.
-	[ holder := [ tracked
-			critical: [ acquired signal.
-				release wait ] ] forkAt: priority named: 'GtRrTrackedMutexExamples holder'.
-	self
-		deny: (acquired waitTimeoutMilliseconds: 1000)
+	
+	[holder := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples holder'
+				do: [tracked critical: 
+							[acquired signal.
+							release wait]].
+	self deny: (acquired waitTimeoutMilliseconds: 1000)
 		description: 'The holder did not acquire the tracked mutex'.
 	held := tracked snapshot.
 	self assert: held isHeld.
@@ -458,12 +463,13 @@ GtRrTrackedMutexExamples >> snapshotFromAnotherProcessOn: tracked [
 	self assert: held waitingCount equals: 0.
 	self assert: held isWaiting not.
 	self assert: tracked isOwnerProcess not.
-	self should: [ tracked assertIsOwner ] raise: AssertionFailure.
-	waiters := (1 to: 2)
-			collect: [ :each | 
-				[ tracked critical: [ entered := entered + 1 ] ]
-					forkAt: priority
-					named: 'GtRrTrackedMutexExamples waiter' ].
+	self should: [tracked assertIsOwner] raise: AssertionFailure.
+	waiters := (1 to: 2) collect: 
+					[:each |
+					GtRrProcessRegistry
+						forkAt: priority
+						named: 'GtRrTrackedMutexExamples waiter'
+						do: [tracked critical: [entered := entered + 1]]].
 	later := tracked snapshot.
 	self assert: later waitingCount equals: 2.
 	self assert: later isWaiting.
@@ -478,11 +484,12 @@ GtRrTrackedMutexExamples >> snapshotFromAnotherProcessOn: tracked [
 	self assert: tracked isHeld not.
 	self assert: tracked isNotEmpty not.
 	self assert: tracked waitingCount equals: 0.
-	self assert: tracked ownerProcess isNil ]
-		ensure: [ release signal.
-			holder ifNotNil: [ holder terminate ].
-			waiters ifNotNil: [ waiters do: [ :each | each terminate ] ] ].
-	^ later
+	self assert: tracked ownerProcess isNil]
+			ensure: 
+				[release signal.
+				holder ifNotNil: [holder terminate].
+				waiters ifNotNil: [waiters do: [:each | each terminate]]].
+	^later
 ]
 
 { #category : #'examples - mutex' }
@@ -565,23 +572,26 @@ GtRrTrackedMutexExamples >> waiterTerminatedWhileWaiting [
 { #category : #private }
 GtRrTrackedMutexExamples >> waiterTerminatedWhileWaitingOn: tracked [
 	"Terminating a process waiting to enter the unheld tracked mutex doesn't change the count nor the holder's acquisition, and leaves the tracked mutex usable once the holder releases it"
-
 	| acquired release priority holder waiter acquirer waiterEntered acquirerEntered held waiting after |
 	acquired := Semaphore new.
 	release := Semaphore new.
 	waiterEntered := false.
 	acquirerEntered := false.
 	priority := Processor activeProcess priority + 1.
-	[ holder := [ tracked
-			critical: [ acquired signal.
-				release wait ] ] forkAt: priority named: 'GtRrTrackedMutexExamples holder'.
-	self
-		deny: (acquired waitTimeoutMilliseconds: 1000)
+	
+	[holder := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples holder'
+				do: [tracked critical: 
+							[acquired signal.
+							release wait]].
+	self deny: (acquired waitTimeoutMilliseconds: 1000)
 		description: 'The holder did not acquire the tracked mutex'.
 	held := tracked snapshot.
-	waiter := [ tracked critical: [ waiterEntered := true ] ]
-			forkAt: priority
-			named: 'GtRrTrackedMutexExamples waiter'.
+	waiter := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples waiter'
+				do: [tracked critical: [waiterEntered := true]].
 	waiting := tracked snapshot.
 	self assert: waiting isWaiting.
 	waiter terminate.
@@ -596,18 +606,21 @@ GtRrTrackedMutexExamples >> waiterTerminatedWhileWaitingOn: tracked [
 	release signal.
 	self assert: tracked isHeld not.
 	self assert: tracked acquisitionCount equals: 1.	"The tracked mutex is still usable, the acquirer runs to completion as soon as it is forked"
-	acquirer := [ tracked critical: [ acquirerEntered := true ] ]
-			forkAt: priority
-			named: 'GtRrTrackedMutexExamples acquirer'.
-	self
-		assert: acquirerEntered
+	acquirer := GtRrProcessRegistry
+				forkAt: priority
+				named: 'GtRrTrackedMutexExamples acquirer'
+				do: [tracked critical: [acquirerEntered := true]].
+	self assert: acquirerEntered
 		description: 'The tracked mutex could not be acquired after the waiter was terminated'.
-	self assert: tracked acquisitionCount equals: 2 ]
-		ensure: [ release signal.
-			{holder.
+	self assert: tracked acquisitionCount equals: 2]
+			ensure: 
+				[release signal.
+				
+				{holder.
 				waiter.
-				acquirer} do: [ :each | each ifNotNil: [ each terminate ] ] ].
-	^ after
+				acquirer}
+						do: [:each | each ifNotNil: [each terminate]]].
+	^after
 ]
 
 { #category : #'examples - mutex' }
