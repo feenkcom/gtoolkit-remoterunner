@@ -380,6 +380,19 @@ GtRrProcessRegistry >> isInsideReceiver: aProcess [
 	^false
 ]
 
+{ #category : #private }
+GtRrProcessRegistry >> isTakingSnapshot: aProcess [
+	"Answer whether aProcess waits in SessionManager>>#snapshot:andQuit: for the snapshot, which runs in another process, to end.
+	The image resumes in aProcess: once the startup list has run, it runs the deferred startup actions, e.g. the command line handler that starts a worker, so it must not be suspended"
+	| snapshotMethod context |
+	snapshotMethod := SessionManager >> #snapshot:andQuit:.
+	context := aProcess suspendedContext.
+	[context isNil] whileFalse: 
+			[context method == snapshotMethod ifTrue: [^true].
+			context := context sender].
+	^false
+]
+
 { #category : #accessing }
 GtRrProcessRegistry >> liveProcesses [
 	"Answer the registered processes that aren't terminated, except the active process"
@@ -504,12 +517,12 @@ GtRrProcessRegistry >> stateNameOfPromise: anAsyncPromise [
 
 { #category : #actions }
 GtRrProcessRegistry >> suspendAll [
-	"Phase 1 of stopping the work saved in the image, early in the startup: suspend every registered process that isn't terminated, except the active process, and record the promises that aren't settled.
+	"Phase 1 of stopping the work saved in the image, early in the startup: suspend every registered process that isn't terminated, except the active process and the process that saved the image, see #isTakingSnapshot:, and record the promises that aren't settled.
 	This doesn't run unwind blocks, doesn't wait and doesn't use Delay. The promises are only cancelled by #terminateSuspended: cancelling one hard waits for the promise's and its worker's monitors, and has the worker run the future's unwind blocks.
 	The report keeps the list each process was waiting on, see #restoreWaitingContextsOf:. Keep the report, see #suspensionReport, and answer it"
 	| report |
 	report := GtRrProcessRegistryTerminationReport new.
-	self liveProcesses
+	(self liveProcesses reject: [:each | self isTakingSnapshot: each])
 		do: [:each | self suspendProcess: each reportingTo: report].
 	self livePromises do: [:each | report addPendingPromise: each].
 	suspensionReport := report.

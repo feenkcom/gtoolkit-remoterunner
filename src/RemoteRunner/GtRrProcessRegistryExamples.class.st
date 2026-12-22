@@ -240,6 +240,38 @@ GtRrProcessRegistryExamples >> registryMutexHeldBySuspendedProcessIsReleased [
 	^report
 ]
 
+{ #category : #examples }
+GtRrProcessRegistryExamples >> snapshotCallerIsNotSuspended [
+	"The process that saves the image waits in SessionManager>>#snapshot:andQuit: while another process takes the snapshot. When the image resumes, it runs the deferred startup actions, e.g. the command line handler that starts a worker: suspending all leaves it alone, even when it is registered, while it suspends the other processes"
+	<gtExample>
+	<return: #GtRrProcessRegistryTerminationReport>
+	| registry manager semaphore caller other report |
+	registry := self newRegistry.
+	manager := GtRrProcessRegistrySnapshotSessionManager new.
+	semaphore := Semaphore new.
+	caller := registry
+				forkAt: Processor activePriority + 1
+				named: 'GtRrProcessRegistryExamples snapshot caller'
+				do: [manager snapshot: true andQuit: false].
+	other := registry
+				forkAt: Processor activePriority + 1
+				named: 'GtRrProcessRegistryExamples other'
+				do: [semaphore wait].
+	
+	[self deny: (manager snapshotStarted waitTimeoutMilliseconds: 1000)
+		description: 'The snapshot did not start'.
+	self assert: caller isWaiting.
+	report := registry suspendAll.
+	self assert: caller isSuspended not.
+	self assert: other isSuspended.
+	self assert: report suspendedProcesses asArray equals: {other}]
+			ensure: 
+				[caller terminate.
+				other terminate.
+				manager terminateSnapshot].
+	^report
+]
+
 { #category : #accessing }
 GtRrProcessRegistryExamples >> stepIntoRegistration: aProcess [
 	"Step aProcess, a new process that registers a process, until it is inside the critical block of GtRrProcessRegistry>>#registerProcess:, so that it owns the registry's mutex. It stays suspended there"
