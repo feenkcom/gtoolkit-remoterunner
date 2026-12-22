@@ -17,10 +17,11 @@ GtRrMutexWatchdogErrorSignal class >> fromGtJsonDictionary: aDictionary [
 	| signal |
 	signal := super fromGtJsonDictionary: aDictionary.
 	aDictionary
+		at: 'processId' ifPresent: [:aValue | signal processId: aValue];
 		at: 'errorDescription'
-			ifPresent: [ :aValue | signal errorDescription: aValue ];
-		at: 'errorStack' ifPresent: [ :aValue | signal errorStack: aValue ].
-	^ signal
+			ifPresent: [:aValue | signal errorDescription: aValue];
+		at: 'errorStack' ifPresent: [:aValue | signal errorStack: aValue].
+	^signal
 ]
 
 { #category : #converting }
@@ -55,20 +56,20 @@ GtRrMutexWatchdogErrorSignal >> errorStack: aString [
 	errorStack := aString
 ]
 
-{ #category : #initialization }
-GtRrMutexWatchdogErrorSignal >> initializeFromTimestamp: aDateAndTime andData: aCollection [
-	super initializeFromTimestamp: aDateAndTime andData: aCollection.
-	errorDescription := aCollection at: 4
-]
-
 { #category : #printing }
 GtRrMutexWatchdogErrorSignal >> printOneLineContentsOn: aStream [
-	"The error's stack spans many lines: it is in the JSON log, see #asGtJsonLogDictionary"
-
-	super printOneLineContentsOn: aStream.
+	"The error's stack spans many lines: it is in the JSON log, see #asGtJsonLogDictionary.
+	Don't use the pipe-separated format of the superclass: the signal is read back from its JSON log only"
 	aStream
-		<< ' | ';
-		<< errorDescription asString
+		<< self signalTypeLabel;
+		<< ': ';
+		<< monitorName asString.
+	errorDescription
+		ifNotNil: 
+			[:aString |
+			aStream
+				<< ': ';
+				<< aString]
 ]
 
 { #category : #printing }

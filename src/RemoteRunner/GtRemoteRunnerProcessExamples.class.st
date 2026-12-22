@@ -222,7 +222,7 @@ GtRemoteRunnerProcessExamples >> multipleJobs [
 GtRemoteRunnerProcessExamples >> multipleJobsSimultaneously [
 	"Demonstrate executing multiple jobs started simultaneously"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job jobs semaphore workerConnections retryCount currentTask workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -274,7 +274,7 @@ GtRemoteRunnerProcessExamples >> retryTaskFirst [
 	"Demonstrate that a retried task is placed at the front of the queue, 
 	and so is executed ASAP."
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| tasks job jobSemaphore workerRegisteredSemaphore taskStartedSemaphore jobContext results |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -355,7 +355,7 @@ GtRemoteRunnerProcessExamples >> simpleRunner [
 GtRemoteRunnerProcessExamples >> simpleTask [
 	"Demonstrate executing a simple task"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job taskFailedCount taskCompletedCount jobCompletedCount jobSemaphore jobStartedCount taskStartedCount times workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -432,7 +432,7 @@ GtRemoteRunnerProcessExamples >> simpleTask [
 GtRemoteRunnerProcessExamples >> simpleTaskFailure [
 	"Demonstrate executing a simple task that fails"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job taskFailedCount taskCompletedCount jobCompletedCount jobSemaphore jobStartedCount taskStartedCount times workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -510,7 +510,7 @@ GtRemoteRunnerProcessExamples >> simpleTestRetryTask [
 	"Demonstrate retrying a task that 'crashes' the worker.
 	This will take approximately 4 times the worker heartbeat timeout time to execute (3 or 4 minutes)."
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	<shouldLogWithEpicea>
 	| factory job taskFailedCount taskCompletedCount jobCompletedCount jobSemaphore jobStartedCount taskStartedCount workerRegisteredSemaphore cejs codeSync |
 
@@ -686,7 +686,7 @@ GtRemoteRunnerProcessExamples >> stopRunnersAndWorkers [
 GtRemoteRunnerProcessExamples >> terminateStartedJobWithControlChannel [
 	"Terminate a job that has been started, ensuring that all tasks have been marked as terminated"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job tasks taskFailedCount taskCompletedCount jobCompletedCount semaphore jobStartedCount taskStartedCount times workerConnection currentTask retryCount workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -780,7 +780,7 @@ GtRemoteRunnerProcessExamples >> terminateStartedJobWithControlChannel [
 GtRemoteRunnerProcessExamples >> terminateStartedJobWithoutControlChannel [
 	"Terminate a job that has been started, ensuring that all tasks have been marked as terminated"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job tasks taskFailedCount taskCompletedCount jobCompletedCount semaphore jobStartedCount taskStartedCount waitForTaskCompletion taskWaitTime workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].
@@ -974,7 +974,7 @@ GtRemoteRunnerProcessExamples >> timeoutJob [
 GtRemoteRunnerProcessExamples >> timeoutTask [
 	"Demonstrate terminating a task due to it timing out"
 	<gtExample>
-	<noTest>
+	"<noTest>"
 	| job completingTask timeoutTask taskFailedCount taskCompletedCount jobCompletedCount jobSemaphore jobStartedCount taskStartedCount times taskFailedSemaphore workerRegisteredSemaphore |
 
 	self ignoreWorkerExamples ifTrue: [ ^ self ].

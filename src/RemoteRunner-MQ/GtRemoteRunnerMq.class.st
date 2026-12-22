@@ -1,3 +1,12 @@
+"
+I am a {{gtClass:GtRemoteRunner}} whose workers communicate through a RabbitMQ broker using STOMP.
+
+Each {{gtClass:GtRrMqServer}} uses three queues: `<host>_<uuid>_runner_control`, `<host>_<uuid>_task_queue` and `<host>_<uuid>_task_result`. The prefix is fixed when the server is created, so several runners can share one machine and one broker. The names reach the workers in the `GtRrWorker stompMqQueueNames` attribute (see {{gtMethod:GtRrMqServer>>#stompMqAdditonalOptionsFor:}}).
+
+The queues are deleted when the server stops, but only in the image session that started it (see {{gtMethod:GtRrMqServer>>#isInStartSession}}): an image saved with a running runner and reused, e.g. as a worker, must not delete the live runner's queues. Queues left behind by an image that crashed or didn't stop its runner expire through `x-expires` ({{gtMethod:GtRrStompMqProcessor class>>#queueTtl}}).
+
+Possible extension: an orphan sweep at start, through `RabbitMqHttpClient`, over the queues with this host's prefix. It would judge a set orphaned by its runner control queue having no consumers, since a task queue between jobs has no consumers either.
+"
 Class {
 	#name : #GtRemoteRunnerMq,
 	#superclass : #GtRemoteRunner,
