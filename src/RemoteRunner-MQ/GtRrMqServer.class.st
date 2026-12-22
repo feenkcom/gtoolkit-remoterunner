@@ -8,106 +8,40 @@ Class {
 		'mqTaskProcessor',
 		'runnerControlChannelDefinition',
 		'taskResultDefinition',
-		'taskQueueDefinition'
+		'taskQueueDefinition',
+		'queuePrefix',
+		'startSession'
 	],
 	#category : #'RemoteRunner-MQ-Runner'
 }
 
-{ #category : #accessing }
-GtRrMqServer class >> runnerControlChannelBaseName [
-
-	^ NetNameResolver localHostName, '_runner_control'
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> runnerControlChannelDefinition [
-
-	^ GtRrStompMqProcessor runnerControlChannelDefinitionFor: 
-		self runnerControlChannelBaseName
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> runnerControlChannelStompName [
-
-	^ self runnerControlChannelDefinition stompName
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> stompMqQueueNamesAttribute [
-	"Answer the queue names as passed to the worker on the command line"
-	
-	^ String streamContents: [ :sStream |
-		sStream 
-			<< self runnerControlChannelStompName;
-			<< ':';
-			<< self taskQueueStompName;
-			<< ':';
-			<< self taskResultStompName ]
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskQueueBaseName [
-
-	^ NetNameResolver localHostName, '_task_queue'
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskQueueDefinition [
-
-	^ GtRrStompMqProcessor taskQueueDefinitionFor: 
-		self taskQueueBaseName
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskQueueStompName [
-
-	^ self taskQueueDefinition stompName
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskResultBaseName [
-
-	^ NetNameResolver localHostName, '_task_result'
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskResultDefinition [
-
-	^ GtRrStompMqProcessor taskResultDefinitionFor: 
-		self taskResultBaseName
-]
-
-{ #category : #accessing }
-GtRrMqServer class >> taskResultStompName [
-
-	^ self taskResultDefinition stompName
-]
-
 { #category : #'start - stop' }
 GtRrMqServer >> deleteQueues [
-	"Delete the permanent queues.
-	This isn't as severe as it sounds - they will all be automatically created again on the next run."
+	"Delete the receiver's queues.
+	The names are unique to the receiver, so the queues are not recreated with the same name.
+	Only the image session that started the receiver deletes them."
 	| rabbitManager |
-
-	rabbitManager := RabbitMqHttpClient 
-		host: self mqHostName
-		port: 15672
-		user: self mqUsername
-		password: self mqPassword.
+	self isInStartSession ifFalse: [^self].
+	rabbitManager := RabbitMqHttpClient
+				host: self mqHostName
+				port: 15672
+				user: self mqUsername
+				password: self mqPassword.
 	"Queues are created the first time that STOMP accesses them, so may not exist yet.
 	Ignore Not Found errors here."
-	[ rabbitManager
-		deleteQueue: self class taskQueueBaseName vhost: '/';
-		deleteQueue: self class runnerControlChannelBaseName vhost: '/';
-		deleteQueue: self class taskResultBaseName vhost: '/';
-		deleteQueue: 'runner_control' vhost: '/' ]
+	
+	[rabbitManager
+		deleteQueue: self taskQueueBaseName vhost: '/';
+		deleteQueue: self runnerControlChannelBaseName vhost: '/';
+		deleteQueue: self taskResultBaseName vhost: '/']
 			on: RabbitMqClientError
-			do: [ :ex | | response |
+			do: 
+				[:ex |
+				| response |
 				response := ex client response.
-				(response code = 404 and: [ response statusLine reason = 'Not Found' ]) ifTrue:
-					[ ex resume ]
-				ifFalse:
-					[ ex pass ] ].
+				(response code = 404 and: [response statusLine reason = 'Not Found'])
+					ifTrue: [ex resume]
+					ifFalse: [ex pass]]
 ]
 
 { #category : #'as yet unclassified' }
@@ -176,9 +110,16 @@ GtRrMqServer >> handleMqListenerException: closingException source: aMqProcessor
 
 { #category : #initialization }
 GtRrMqServer >> initialize [
-
 	super initialize.
-	self reset.
+	queuePrefix := NetNameResolver localHostName , '_' , UUID new asString.
+	self reset
+]
+
+{ #category : #testing }
+GtRrMqServer >> isInStartSession [
+	"Answer a boolean indicating whether the image is running in the session that started the receiver.
+	An image saved with a running server and reused, e.g. as a worker, is in another session and must not touch the live server's queues."
+	^startSession == Smalltalk session
 ]
 
 { #category : #testing }
@@ -257,25 +198,26 @@ GtRrMqServer >> newWorkerConnection [
 GtRrMqServer >> purgeQueues [
 	"Purge the permanent queues"
 	| rabbitManager |
-
-	rabbitManager := RabbitMqHttpClient 
-		host: self mqHostName
-		port: 15672
-		user: self mqUsername
-		password: self mqPassword.
+	rabbitManager := RabbitMqHttpClient
+				host: self mqHostName
+				port: 15672
+				user: self mqUsername
+				password: self mqPassword.
 	"Queues are created the first time that STOMP accesses them, so may not exist yet.
 	Ignore Not Found errors here."
-	[ rabbitManager
-		purgeQueue: self class taskQueueBaseName vhost: '/';
-		purgeQueue: self class runnerControlChannelBaseName vhost: '/';
-		purgeQueue: self class taskResultBaseName vhost: '/' ]
+	
+	[rabbitManager
+		purgeQueue: self taskQueueBaseName vhost: '/';
+		purgeQueue: self runnerControlChannelBaseName vhost: '/';
+		purgeQueue: self taskResultBaseName vhost: '/']
 			on: RabbitMqClientError
-			do: [ :ex | | response |
+			do: 
+				[:ex |
+				| response |
 				response := ex client response.
-				(response code = 404 and: [ response statusLine reason = 'Not Found' ]) ifTrue:
-					[ ex resume ]
-				ifFalse:
-					[ ex pass ] ].
+				(response code = 404 and: [response statusLine reason = 'Not Found'])
+					ifTrue: [ex resume]
+					ifFalse: [ex pass]]
 ]
 
 { #category : #'start - stop' }
@@ -319,11 +261,18 @@ GtRrMqServer >> reset [
 ]
 
 { #category : #accessing }
-GtRrMqServer >> runnerControlChannelDefinition [
-	"This is just caching the value, and should not be changed from what the class method returns."
+GtRrMqServer >> runnerControlChannelBaseName [
+	"Answer the name of the runner control queue of this server, unique to the host and server instance"
+	^queuePrefix , '_runner_control'
+]
 
-	^ runnerControlChannelDefinition ifNil: 
-		[ runnerControlChannelDefinition := self class runnerControlChannelDefinition ]
+{ #category : #accessing }
+GtRrMqServer >> runnerControlChannelDefinition [
+	"Answer the cached definition of the runner control queue, built from #runnerControlChannelBaseName."
+	^runnerControlChannelDefinition
+		ifNil: 
+			[runnerControlChannelDefinition := GtRrStompMqProcessor
+						runnerControlChannelDefinitionFor: self runnerControlChannelBaseName]
 ]
 
 { #category : #'as yet unclassified' }
@@ -389,15 +338,9 @@ GtRrMqServer >> sendWorkerTaskContextFirst: aWorkerTaskContext [
 { #category : #'start - stop' }
 GtRrMqServer >> start [
 	"Connect to the MessageQueue and start listening for messages"
-
-	self isRunning ifTrue: [ ^ self ].
-
-	"Temporary work-around...
-	Several Queue parameters can't be changed, so ensure the old queue isn't in the way.
-	self purgeQueues."
-	self deleteQueues.
-
-	self startMqProcessor.
+	self isRunning ifTrue: [^self].
+	startSession := Smalltalk session.
+	self startMqProcessor
 ]
 
 { #category : #'start - stop' }
@@ -408,6 +351,11 @@ GtRrMqServer >> startMqProcessor [
 		messageChannelDefinition: self taskResultDefinition.
 	mqProcessor start.
 	mqProcessor subscribeToTaskMessages.
+]
+
+{ #category : #private }
+GtRrMqServer >> startSession: aSession [
+	startSession := aSession
 ]
 
 { #category : #accessing }
@@ -454,10 +402,21 @@ GtRrMqServer >> stompMqQueueNamesAttribute [
 
 { #category : #'start - stop' }
 GtRrMqServer >> stop [
-
-	self isRunning ifFalse: [ ^ self ].
-	mqProcessor ifNotNil: [ mqProcessor stop ].
-	self reset.
+	"Stop the processor, waiting for its subscriptions to be gone, and delete the receiver's queues.
+	If the broker can't be reached the queues are left to expire, see GtRrStompMqProcessor class>>#queueTtl."
+	
+	[self isRunning
+		ifTrue: 
+			[mqProcessor stop.
+			mqProcessor waitForStop].
+	[self deleteQueues] on: NetworkError , SocketError , ZnIncomplete
+		do: 
+			[:ex |
+			(GtRrMqQueueDeletionFailedSignal new)
+				queuePrefix: queuePrefix;
+				exception: ex;
+				emit]]
+			ensure: [self reset]
 ]
 
 { #category : #'start - stop' }
@@ -474,17 +433,31 @@ GtRrMqServer >> stopWorker: workerId [
 ]
 
 { #category : #accessing }
-GtRrMqServer >> taskQueueDefinition [
-	"This is just caching the value, and should not be changed from what the class method returns."
+GtRrMqServer >> taskQueueBaseName [
+	"Answer the name of the task queue of this server, unique to the host and server instance"
+	^queuePrefix , '_task_queue'
+]
 
-	^ taskQueueDefinition ifNil: 
-		[ taskQueueDefinition := self class taskQueueDefinition ]
+{ #category : #accessing }
+GtRrMqServer >> taskQueueDefinition [
+	"Answer the cached definition of the task queue, built from #taskQueueBaseName."
+	^taskQueueDefinition
+		ifNil: 
+			[taskQueueDefinition := GtRrStompMqProcessor
+						taskQueueDefinitionFor: self taskQueueBaseName]
+]
+
+{ #category : #accessing }
+GtRrMqServer >> taskResultBaseName [
+	"Answer the name of the task result queue of this server, unique to the host and server instance"
+	^queuePrefix , '_task_result'
 ]
 
 { #category : #accessing }
 GtRrMqServer >> taskResultDefinition [
-	"This is just caching the value, and should not be changed from what the class method returns."
-
-	^ taskResultDefinition ifNil: 
-		[ taskResultDefinition := self class taskResultDefinition ]
+	"Answer the cached definition of the task result queue, built from #taskResultBaseName."
+	^taskResultDefinition
+		ifNil: 
+			[taskResultDefinition := GtRrStompMqProcessor
+						taskResultDefinitionFor: self taskResultBaseName]
 ]

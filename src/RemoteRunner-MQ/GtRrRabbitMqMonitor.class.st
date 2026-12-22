@@ -79,30 +79,36 @@ GtRrRabbitMqMonitor >> mqServer: anObject [
 
 { #category : #accessing }
 GtRrRabbitMqMonitor >> resultQueueStatsCache [
-
-	^ resultQueueStatsCache ifNil: [ resultQueueStatsCache := GtUpdatingTimeCachedObject
-		get: [ (RabbitMqHttpClient
-			host: mqServer mqHostName
-			port: 15672
-			user: mqServer mqUsername
-			password: mqServer mqPassword)
-				statisticsForQueue: mqServer class taskResultBaseName vhost: '/'. ]
-		timeout: 15 seconds
-		active: 5 minutes ]
+	^resultQueueStatsCache
+		ifNil: 
+			[resultQueueStatsCache := GtUpdatingTimeCachedObject
+						get: 
+							[(RabbitMqHttpClient
+								host: mqServer mqHostName
+								port: 15672
+								user: mqServer mqUsername
+								password: mqServer mqPassword)
+									statisticsForQueue: mqServer taskResultBaseName
+									vhost: '/']
+						timeout: 15 seconds
+						active: 5 minutes]
 ]
 
 { #category : #accessing }
 GtRrRabbitMqMonitor >> runnerControlStatsCache [
-
-	^ runnerControlStatsCache ifNil: [ runnerControlStatsCache := GtUpdatingTimeCachedObject
-		get: [ (RabbitMqHttpClient
-			host: mqServer mqHostName
-			port: 15672
-			user: mqServer mqUsername
-			password: mqServer mqPassword)
-				statisticsForQueue: mqServer class runnerControlChannelBaseName vhost: '/'. ]
-		timeout: 15 seconds
-		active: 5 minutes ]
+	^runnerControlStatsCache
+		ifNil: 
+			[runnerControlStatsCache := GtUpdatingTimeCachedObject
+						get: 
+							[(RabbitMqHttpClient
+								host: mqServer mqHostName
+								port: 15672
+								user: mqServer mqUsername
+								password: mqServer mqPassword)
+									statisticsForQueue: mqServer runnerControlChannelBaseName
+									vhost: '/']
+						timeout: 15 seconds
+						active: 5 minutes]
 ]
 
 { #category : #ui }
@@ -115,14 +121,17 @@ GtRrRabbitMqMonitor >> serverStoppedAttributes [
 
 { #category : #accessing }
 GtRrRabbitMqMonitor >> taskQueueStatsCache [
-
-	^ taskQueueStatsCache ifNil: [ taskQueueStatsCache := GtUpdatingTimeCachedObject
-		get: [ (RabbitMqHttpClient
-			host: mqServer mqHostName
-			port: 15672
-			user: mqServer mqUsername
-			password: mqServer mqPassword)
-				statisticsForQueue: mqServer class taskQueueBaseName vhost: '/'. ]
-		timeout: 15 seconds
-		active: 5 minutes ]
+	^taskQueueStatsCache
+		ifNil: 
+			[taskQueueStatsCache := GtUpdatingTimeCachedObject
+						get: 
+							[(RabbitMqHttpClient
+								host: mqServer mqHostName
+								port: 15672
+								user: mqServer mqUsername
+								password: mqServer mqPassword)
+									statisticsForQueue: mqServer taskQueueBaseName
+									vhost: '/']
+						timeout: 15 seconds
+						active: 5 minutes]
 ]

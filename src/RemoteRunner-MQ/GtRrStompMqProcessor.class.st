@@ -132,10 +132,10 @@ GtRrStompMqProcessor class >> portFrom: aHostString [
 
 { #category : #accessing }
 GtRrStompMqProcessor class >> queueTtl [
-	"Answer the time (ms) that messages can live on the MQ server.
-	Default: 4 days"
-
-	^ QueueTtl ifNil: [ 4 * 24 * 60 * 60 * 1000 ]
+	"Answer the time (ms) that an unused queue lives on the MQ server (x-expires).
+	This is the safety net for queues left behind by an image that didn't stop its runner.
+	Default: 1 day"
+	^QueueTtl ifNil: [24 * 60 * 60 * 1000]
 ]
 
 { #category : #accessing }
