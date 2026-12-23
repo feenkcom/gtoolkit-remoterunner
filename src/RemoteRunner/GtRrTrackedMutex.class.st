@@ -273,6 +273,15 @@ GtRrTrackedMutex >> stateString [
 						<< lock stateString ] ]
 ]
 
+{ #category : #'waiting - basic' }
+GtRrTrackedMutex >> waitUntil: aBlock [
+	"Conditional waiting for the default event.
+	See Monitor>>waitWhile: aBlock.
+	Only valid for a Monitor"
+
+	lock waitUntil: aBlock
+]
+
 { #category : #accessing }
 GtRrTrackedMutex >> waitingCount [
 	"Answer how many processes are waiting to enter the critical section, as the wrapped lock answers its size. Advisory: the count may be off by the processes that enter or leave the queue while it is counted"
