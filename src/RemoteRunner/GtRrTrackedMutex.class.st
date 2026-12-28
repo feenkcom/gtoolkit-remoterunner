@@ -229,6 +229,14 @@ GtRrTrackedMutex >> printOn: aStream [
 	aStream << ')'
 ]
 
+{ #category : #'signaling-default' }
+GtRrTrackedMutex >> signal [
+	"Signal the lock.
+	Only valid for a Monitor"
+
+	lock signal
+]
+
 { #category : #accessing }
 GtRrTrackedMutex >> snapshot [
 	"Answer a GtRrTrackedMutexSnapshot of the hold state, consistent when read from a process other than the owner.
